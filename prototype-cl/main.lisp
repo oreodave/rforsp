@@ -1,0 +1,785 @@
+;;;; Run with sbcl --script prototype-cl/main.lisp.
+
+(load (merge-pathnames "prick.lisp" *load-truename*))
+
+(defpackage #:rfst-prototype
+  (:use #:cl #:prick))
+
+(in-package #:rfst-prototype)
+
+;; Terms are immutable tagged lists so EQUAL compares them structurally.
+;; Rows are :empty, (:row id), or (:cons type tail), with the top on the left.
+;; Types are keywords or tagged lists for variables, closures, and alternatives.
+;; Equations keep their terms separate from the solver's substitution tables.
+(deftype type-variable ()
+  "Unknown type variable."
+  '(tuple (eql :type) (integer 0)))
+
+(deftype row-variable ()
+  "Unknown row variable."
+  '(tuple (eql :row) (integer 0)))
+
+(deftype inference-variable ()
+  "Unknown generalised variable."
+  '(or type-variable row-variable))
+
+(deftype row-cons ()
+  "A specified row [σ T] for some σ,T."
+  ;; SATISFIES keeps recursive checks out of SBCL's type expansion.
+  '(tuple (eql :cons) (satisfies value-type-p) (satisfies row-p)))
+
+(deftype row ()
+  "A generalised row - empty, a row variable, or a row-cons."
+  '(or (eql :empty)
+    row-variable
+    row-cons))
+
+(deftype atomic-type ()
+  "Some atomic type.  Has call effect [ρ → ρ T] for some ρ,T."
+  '(member :bool :int :atom :addition))
+
+(deftype closure-type ()
+  "A closure which has effect [ρ → σ] for some ρ,σ."
+  '(tuple (eql :closure) row row))
+
+(deftype recursive-closure-type ()
+  "A recursive closure which has effect [ρ → σ] for some ρ,σ.
+
+A `type-variable' is used to describe the type of the closure passed in as the
+first parameter for recursive closures.  It is presumed that the given
+`type-variable' has a call effect [ρ → σ]."
+  '(tuple (eql :recursive) type-variable row row))
+
+(deftype alternatives-type ()
+  "Sum type (T₁ | T₂ | ... | Tₙ) for some T₁,..,Tₙ."
+  '(cons (eql :alternatives) (list+ value-type)))
+
+(deftype effect-scheme ()
+  "A re-usuable call effect qualified over `inference-variable's.
+Composed of a set of `inference-variable's, input row, output row, and a
+sequence of constraints.
+- The `inference-variable's quantify over the rows as well as the constraints.
+- The constraints are in conjunction."
+  '(tuple (eql :forall) (list+ inference-variable) row row (list+ constraint)))
+
+(deftype value-type ()
+  "Generalised type for values in rFST."
+  '(or atomic-type
+    type-variable
+    closure-type
+    recursive-closure-type
+    effect-scheme
+    alternatives-type))
+
+(fn value-type-p (value) (-> (t) boolean)
+  "Check if `value' is a `value-type'."
+  (typep value 'value-type))
+
+(fn row-p (value) (-> (t) boolean)
+  "Check if `value' is a `row'."
+  (typep value 'row))
+
+(fn row-cons (type tail) (-> (value-type row) row-cons)
+  "Construct a `row-cons' from the given `type' and `tail' row."
+  (list :cons type tail))
+
+(deftype row-constraint ()
+  "Equivalence constraint between two `row's."
+  '(tuple (eql :row=) row row))
+
+(deftype type-constraint ()
+  "Equivalence constraint between two `value-type's."
+  '(tuple (eql :type=) value-type value-type))
+
+(deftype call-constraint ()
+  "Constraint on the effect of calling some `value-type'.
+This effect is [ρ → σ] for given rows ρ,σ."
+  '(tuple (eql :call-effect) value-type row row))
+
+(deftype constraint ()
+  "Generalised types of constraints."
+  '(or type-constraint row-constraint call-constraint))
+
+(deftype term ()
+  "Generalised type for items that may be in play within rFST."
+  '(or value-type row constraint))
+
+(defstruct supply
+  "Universal supply of `type-variable's and `row-variable's."
+  (next-type 0 :type (integer 0))
+  (next-row 0 :type (integer 0)))
+
+(defstruct analysis
+  "Product of analysing some body of code."
+  (supply (make-supply) :type supply)
+  (input :empty :type row)
+  (output :empty :type row)
+  (constraints nil :type (list+ constraint))
+  (closure-bodies nil :type (list+ analysis)))
+
+(fn fresh-type (supply) (-> (supply) type-variable)
+  "Construct and return a fresh type variable in the given `supply'."
+  (prog1 (list :type (supply-next-type supply))
+    (incf (supply-next-type supply))))
+
+(fn fresh-row (supply) (-> (supply) row-variable)
+  "Construct and return a fresh row variable in the given `supply'."
+  (prog1 (list :row (supply-next-row supply))
+    (incf (supply-next-row supply))))
+
+(fn constraint= (a b) (-> (constraint constraint) boolean)
+  "Check if the two given constraints (`a' and `b') are equivalent."
+  (or (equal a b)
+      (and (member (first a) '(:type= :row=))
+           (eq (first a) (first b))
+           (equal (second a) (third b))
+           (equal (third a) (second b)))))
+
+(fn term-text (term) (-> (term) string)
+  "Stringify the given `term'."
+  (etypecase term
+    ;; term : value-type
+    (atomic-type
+     (case term
+       (:bool "Bool")
+       (:int "Int")
+       (:atom "Atom")
+       (:addition "Primitive(+)")))
+    (type-variable
+     (format nil "T~D" (second term)))
+    (closure-type
+     (format nil "Closure(~A -- ~A)" (term-text (second term))
+             (term-text (third term))))
+    (recursive-closure-type
+     (format nil "Rec(~A: ~A -- ~A)"
+             (term-text (second term))
+             (term-text (third term))
+             (term-text (fourth term))))
+    (effect-scheme
+     (destructuring-bind (variables input output constraints) (cdr term)
+       (format nil "~@[Forall(~{~A~^ ~}). ~]Closure(~A -- ~A)~@[ where ~{~A~^, ~}~]"
+               (mapcar #'term-text variables) (term-text input)
+               (term-text output) (mapcar #'term-text constraints))))
+    (alternatives-type
+     (format nil "Alternatives(~{~A~^ ~})"
+             (mapcar #'term-text (cdr term))))
+    ;; term : row
+    ((eql :empty) "()")
+    (row-variable (format nil "R~D" (second term)))
+    (row-cons (format nil "~A ~A" (term-text (second term))
+                      (term-text (third term))))
+    ;; term : constraint
+    ((or type-constraint row-constraint)
+     (format nil "~A = ~A" (term-text (second term))
+             (term-text (third term))))
+    (call-constraint
+     (format nil "CallEffect(~{~A~^, ~})" (mapcar #'term-text (cdr term))))))
+
+(fn generalise-effect (analysis boundary) (-> (analysis supply) effect-scheme)
+  "Given the `analysis' of some closure body, generalise it into an `effect-scheme'.
+
+This is done via free-variable analysis on the `analysis-input',
+`analysis-output', and `analysis-constraints' of the given `analysis'."
+  (let ((variables nil)
+        (input (analysis-input analysis))
+        (output (analysis-output analysis))
+        (constraints (analysis-constraints analysis)))
+    ;; Captures refer to variables allocated before this body.
+    (labels ((visit (term bound)
+               (typecase term
+                 (inference-variable
+                  ;; Collect this inference variable if it was allocated in this
+                  ;; body and is free at this occurence.
+                  (let ((start (if (eq (first term) :type)
+                                   (supply-next-type boundary)
+                                   (supply-next-row boundary))))
+                    (when (and (>= (second term) start)
+                               (not (member term bound :test #'equal)))
+                      (pushnew term variables :test #'equal))))
+                 (effect-scheme
+                  ;; For effect schemes, recur into the defined call effect with
+                  ;; the quantified variables added to the already bound
+                  ;; variables.
+                  (destructuring-bind (tag quantified in out obligations) term
+                    (declare (ignore tag))
+                    (visit-effect in out obligations (append quantified bound))))
+                 (cons
+                  ;; For any other type, simply visit each payload field.
+                  (dolist (argument (rest term))
+                    (visit argument bound)))))
+             (visit-effect (in out obligations bound)
+               (visit in bound)
+               (visit out bound)
+               (dolist (obligation obligations)
+                 (visit obligation bound))))
+      (visit-effect input output constraints nil))
+    (list :forall (nreverse variables) input output constraints)))
+
+(fn instantiate-effect (scheme supply)
+    (-> (effect-scheme supply) (values row row (list+ constraint)))
+  "Given an `effect-scheme', instantiate it into a rigid call effect with no
+quantified variables.
+
+Essentially for each quantified variable construct a rigid variable and
+substitute that in the `effect-scheme's input/output rows and constraints."
+  (destructuring-bind (tag variables input output constraints) scheme
+    (declare (ignore tag))
+    (let ((substitutions
+            (loop for variable in variables
+                  collect (cons variable
+                                (if (typep variable 'type-variable)
+                                    (fresh-type supply)
+                                    (fresh-row supply))))))
+      (values (sublis substitutions input :test #'equal)
+              (sublis substitutions output :test #'equal)
+              (sublis substitutions constraints :test #'equal)))))
+
+;;; Constraint generation
+
+(deftype slot-kind ()
+  "Kinds of capture slots within a `body'."
+  `(member :local :captured))
+
+(deftype slot ()
+  "Capture slots of a `body'."
+  `(tuple slot-kind (integer 0)))
+
+(deftype instruction ()
+  "Types of instructions within `inst-block'."
+  `(or
+    (tuple (eql :bind) (integer 0))
+    (tuple (eql :load) slot-kind (integer 0))
+    (tuple (eql :call) slot-kind (integer 0))
+    (tuple (eql :push-data) (or integer string))
+    (tuple (eql :call-addition))
+    (tuple (member :make-closure :make-recursive-closure) body)))
+
+(deftype terminator ()
+  "Types of terminators for `inst-block'."
+  `(or (eql :end)
+       (tuple (eql :jump) (integer 0))
+       (tuple (eql :branch) (integer 0) (integer 0))))
+
+(deftype inst-block ()
+  "A collection of `instruction's with a `terminator'."
+  `(tuple (list+ instruction) terminator))
+
+(deftype body ()
+  "A body of SIR code, composed of a number of local variables, capture `slot's,
+and a sequence of `inst-block's."
+  `(tuple
+    (integer 0)
+    (list+ slot)
+    (tuple inst-block)))
+
+;; A body contains a local count, capture sources, and blocks.
+;; Each block pairs an instruction list with a terminator.
+(fn straight-body (local-count instructions &optional captures)
+    (-> ((integer 0) (list+ instruction) &optional (list+ slot))
+        body)
+  "Construct a `body' with the given `local-count', a single block of
+`instructions' that terminate in :end, and given `captures'."
+  (list local-count captures (list (list instructions :end))))
+
+(fn push-type (type analysis) (-> (value-type analysis) row-cons)
+  "Push the given `type' into the output row of `analysis'."
+  (setf (analysis-output analysis) (row-cons type (analysis-output analysis))))
+
+(fn pop-type (analysis) (-> (analysis) value-type)
+  "Pop a type from the output row of the given `analysis'."
+  (let ((output (analysis-output analysis)))
+    (etypecase output
+      (row-cons
+       ;; Happy days! We can just pop that type straight up.
+       (destructuring-bind (tag type remaining) output
+         (declare (ignore tag))
+         (setf (analysis-output analysis) remaining)
+         type))
+      ((or (eql :empty) row-variable)
+       ;; To ensure a type is available to pop, we need to set `output' = [ρ U]
+       ;; where ρ is a new unknown row and U is a new unknown type.
+       (let* ((supply (analysis-supply analysis))
+              (ρ (fresh-row supply))
+              (U (fresh-type supply)))
+         (push (list :row= output (row-cons U ρ))
+               (analysis-constraints analysis))
+         (setf (analysis-output analysis) ρ)
+         U)))))
+
+(fn slot-type (kind index locals captures)
+    (-> (slot-kind (integer 0) (list+ value-type) (list+ value-type))
+        value-type)
+  "Get the type of the `slot' of `kind' located at `index' within the given set
+of `locals' and `captures'."
+  (ecase kind
+    (:local (elt locals index))
+    (:captured (elt captures index))))
+
+(fn constrain-call (target analysis)
+    (-> (value-type analysis) row-variable)
+  "Given current output row ρ in `analysis', instantiate a fresh row σ and
+attach a `call-constraint' to `target' of [ρ → σ].
+
+This sets the output row of `analysis' to σ."
+  (let ((after (fresh-row (analysis-supply analysis))))
+    (push (list :call-effect target (analysis-output analysis) after)
+          (analysis-constraints analysis))
+    (setf (analysis-output analysis) after)))
+
+(fn constrain-closure (body recursive-p analysis locals captures)
+    (-> (body boolean analysis (list+ value-type) (list+ value-type)) row-cons)
+  (let* ((supply (analysis-supply analysis))
+         (self (when recursive-p
+                 (list :recursive (fresh-type supply)
+                       (fresh-row supply) (fresh-row supply))))
+         (child-captures
+           (mapcar (lambda (source)
+                (destructuring-bind (kind index) source
+                  (slot-type kind index locals captures)))
+              (second body)))
+         (boundary (copy-supply supply))
+         (child (constrain-body body supply child-captures)))
+    (if self
+        (progn
+          (setf (analysis-constraints analysis)
+                (append (analysis-constraints child) (analysis-constraints analysis))
+                (analysis-closure-bodies analysis)
+                (append (analysis-closure-bodies child)
+                        (analysis-closure-bodies analysis)))
+          (push (list :row= (analysis-output child) (fourth self))
+                (analysis-constraints analysis))
+          (push (list :row= (analysis-input child) (row-cons self (third self)))
+                (analysis-constraints analysis))
+          (push-type self analysis))
+        (progn
+          (push child (analysis-closure-bodies analysis))
+          (push-type (generalise-effect child boundary) analysis)))))
+
+(fn constrain-instruction (instruction analysis locals captures)
+    (-> (instruction analysis (list+ value-type) (list+ value-type))
+        t)
+  (destructuring-bind (op &rest args) instruction
+    (ecase op
+      (:bind
+       (let* ((local (elt locals (first args)))
+              (type (pop-type analysis))
+              (equation (list :type= local type)))
+         (unless (or (equal local type)
+                     (member equation (analysis-constraints analysis)
+                             :test #'constraint=))
+           (push equation (analysis-constraints analysis)))))
+      (:load
+       (push-type (slot-type (first args) (second args) locals captures) analysis))
+      (:call
+       (constrain-call (slot-type (first args) (second args) locals captures)
+                       analysis))
+      (:push-data
+       (push-type (etypecase (first args)
+                    (integer :int)
+                    (string :atom))
+                  analysis))
+      (:call-addition (constrain-call :addition analysis))
+      ((:make-closure :make-recursive-closure)
+       (constrain-closure (first args) (eq op :make-recursive-closure)
+                          analysis locals captures)))))
+
+(fn constrain-body (body &optional (supply (make-supply)) captures)
+    (-> (body &optional supply (list+ value-type))
+        analysis)
+  (destructuring-bind (local-count capture-sources blocks) body
+    (declare (ignore capture-sources))
+    (let* ((locals (loop repeat local-count collect (fresh-type supply)))
+           (input (fresh-row supply))
+           (analysis (make-analysis :supply supply :input input :output input)))
+      (destructuring-bind (instructions terminator) (first blocks)
+        (dolist (instruction instructions)
+          (constrain-instruction instruction analysis locals captures))
+        (unless (eq terminator :end)
+          (error "Unsupported terminator ~S." terminator)))
+      analysis)))
+
+;;; Constraint solving
+
+(define-condition contradiction (error)
+  ((description :initarg :description :reader contradiction-description
+                :type string)))
+
+(define-condition solver-limit (simple-error) ())
+
+(defconstant *call-obligation-depth-limit* 64)
+
+(fn contradiction (control &rest arguments) (-> (string &rest t) nil)
+  (error 'contradiction :description (apply #'format nil control arguments)))
+
+(fn resolve-row (row bindings)
+    (-> (row hash-table) row)
+  (cond ((typep row 'row-variable)
+         (let ((binding (gethash (second row) bindings)))
+           (if binding (resolve-row binding bindings) row)))
+        ((typep row 'row-cons)
+         (row-cons (second row) (resolve-row (third row) bindings)))
+        (t row)))
+
+(fn row-occurs-p (variable row)
+    (-> (row-variable row) boolean)
+  (or (equal variable row)
+      (and (typep row 'row-cons) (row-occurs-p variable (third row)))))
+
+(fn solve-rows (constraints)
+    (-> ((list+ constraint)) (values (list+ constraint) hash-table))
+  (let ((bindings (make-hash-table))
+        (pending constraints))
+    (labels ((bind-row (variable row)
+               (when (row-occurs-p variable row)
+                 (contradiction "Recursive row: ~A = ~A"
+                                (term-text variable) (term-text row)))
+               (setf (gethash (second variable) bindings) row)))
+      (loop while pending
+            for equation = (pop pending)
+            when (eq (first equation) :row=)
+              do (let ((left (resolve-row (second equation) bindings))
+                       (right (resolve-row (third equation) bindings)))
+                   (cond
+                     ((equal left right))
+                     ((typep left 'row-variable) (bind-row left right))
+                     ((typep right 'row-variable) (bind-row right left))
+                     ((and (typep left 'row-cons) (typep right 'row-cons))
+                      (let ((derived (remove-if
+                                      (lambda (item) (equal (second item) (third item)))
+                                      (list (list :type= (second left) (second right))
+                                            (list :row= (third left) (third right))))))
+                        (setf pending (append derived pending)
+                              constraints
+                              (append (remove-if
+                                       (lambda (item)
+                                         (member item constraints :test #'constraint=))
+                                       derived)
+                                      constraints))))
+                     (t (contradiction "Stack-height contradiction: ~A = ~A"
+                                       (term-text left) (term-text right)))))))
+    (values constraints bindings)))
+
+(fn type-rank (type) (-> (value-type) (integer 0))
+  (position (if (consp type) (first type) type)
+            '(:type :bool :int :atom :addition :closure :forall :recursive
+              :alternatives)))
+
+(fn sorted-keys (table) (-> (hash-table) (list+ (integer 0)))
+  (sort (loop for key being the hash-keys of table collect key) #'<))
+
+(fn solve-types (constraints) (-> ((list+ constraint)) hash-table)
+  ;; Type equations form an undirected graph. A component has at most one concrete type.
+  (let ((edges (make-hash-table :test 'equal))
+        (variables (make-hash-table))
+        (bindings (make-hash-table)))
+    (loop for (tag left right) in constraints
+          when (eq tag :type=)
+            do (push right (gethash left edges))
+               (push left (gethash right edges))
+               (dolist (type (list left right))
+                 (when (typep type 'type-variable)
+                   (setf (gethash (second type) variables) type))))
+    (dolist (id (sorted-keys variables))
+      (unless (gethash id bindings)
+        (let ((pending (list (gethash id variables)))
+              (seen (make-hash-table :test 'equal))
+              (aliases nil)
+              (concrete nil))
+          (loop while pending
+                for type = (pop pending)
+                unless (gethash type seen)
+                  do (setf (gethash type seen) t)
+                     (if (typep type 'type-variable)
+                         (push (second type) aliases)
+                         (push type concrete))
+                     (setf pending (append (gethash type edges) pending)))
+          (when (rest concrete)
+            (contradiction "Type contradiction: [~{~A~^,~}]"
+                           (mapcar #'term-text (stable-sort concrete #'< :key #'type-rank))))
+          (let ((representative (or (first concrete) (gethash id variables))))
+            (dolist (alias aliases)
+              (setf (gethash alias bindings) representative))))))
+    ;; An equality between concrete types can have no variable node.
+    (loop for (tag left right) in constraints
+          when (and (eq tag :type=)
+                    (not (or (typep left 'type-variable)
+                             (typep right 'type-variable)))
+                    (not (equal left right)))
+            do (contradiction "Type contradiction: ~A = ~A"
+                              (term-text left) (term-text right)))
+    bindings))
+
+(fn normalise-type (type bindings) (-> (value-type hash-table) value-type)
+  (if (typep type 'type-variable)
+      (gethash (second type) bindings type)
+      type))
+
+(fn normalise-row (row rows types) (-> (row hash-table hash-table) row)
+  (labels ((normalise-heads (row)
+             (if (typep row 'row-cons)
+                 (row-cons (normalise-type (second row) types)
+                           (normalise-heads (third row)))
+                 row)))
+    (normalise-heads (resolve-row row rows))))
+
+(fn dispatch (target before after supply)
+    (-> (value-type row row supply) (list+ constraint))
+  (case (if (consp target) (first target) target)
+    (:alternatives
+     (loop for option in (rest target)
+           append (dispatch option before after supply)))
+    (:addition
+     (let* ((rest (fresh-row supply))
+            (result (row-cons :int rest)))
+       (list (list :row= before (row-cons :int result))
+             (list :row= after result))))
+    (:closure
+     (list (list :row= before (second target)) (list :row= after (third target))))
+    (:forall
+     (multiple-value-bind (input output constraints) (instantiate-effect target supply)
+       (list* (list :row= before input) (list :row= after output) constraints)))
+    (:recursive
+     (list (list :row= before (third target)) (list :row= after (fourth target))))
+    (otherwise (list (list :row= after (row-cons target before))))))
+
+(fn solve (analysis)
+    (-> (analysis) (values (list+ constraint) hash-table hash-table
+                           (list+ call-constraint)))
+  ;; Check contradictions in each definition before discharging its obligations at use sites.
+  (dolist (child (analysis-closure-bodies analysis))
+    (solve child))
+  ;; A discharged call adds equations that can make another call ready.
+  (let* ((supply (copy-supply (analysis-supply analysis)))
+         (constraints (analysis-constraints analysis))
+         (depths (make-hash-table))
+         (obligations (remove-if-not (lambda (c) (eq (first c) :call-effect))
+                                     constraints)))
+    (loop
+      (multiple-value-bind (derived rows) (solve-rows constraints)
+        (let* ((types (solve-types derived))
+               (ready (find-if (lambda (obligation)
+                                 (not (typep
+                                       (normalise-type (second obligation) types)
+                                       'type-variable)))
+                               obligations)))
+          (unless ready
+            (return (values derived rows types obligations)))
+          (destructuring-bind (tag target before after) ready
+            (declare (ignore tag))
+            (let* ((depth (gethash ready depths 0))
+                   (emitted (dispatch (normalise-type target types) before after supply))
+                   (new (remove-if (lambda (item)
+                                     (member item derived :test #'constraint=))
+                                   emitted))
+                   (calls (remove-if-not (lambda (item) (typep item 'call-constraint))
+                                         new)))
+              (when (and calls (>= depth *call-obligation-depth-limit*))
+                (error 'solver-limit
+                       :format-control "Call obligations exceeded depth ~D."
+                       :format-arguments (list *call-obligation-depth-limit*)))
+              (dolist (call calls)
+                (setf (gethash call depths) (1+ depth)))
+              (setf constraints (append new derived)
+                    obligations
+                    (append calls (remove ready obligations :test #'constraint=))))))))))
+
+;;; Trace
+
+(fn print-body (body) (-> (body) null)
+  (destructuring-bind (locals slots blocks) body
+    (format t "  Body[#locals=~a~@[, slots=~A~]]:~%" locals slots)
+    (when slots
+      (format t "    Slots: ~A~%" slots))
+    (loop
+      for block-id from 0
+      for block in blocks
+      for (insts terminator) = block
+      do (format t "    Block[~a]:~%" block-id)
+      do
+      (loop
+        for inst-id from 0
+        for inst in insts
+        do (format t "      [~a]: ~A~%" inst-id inst))
+      do (format t "      Terminator: ~A~%" terminator))))
+
+(fn print-section (heading lines) (-> (string (list+ string)) null)
+  (when lines
+    (format t "  ~A:~%~{    ~A~%~}" heading lines)))
+
+(fn print-analysis (name analysis &optional body)
+    (-> (string analysis &optional body) null)
+  (format t "~A:~%" name)
+  (when body
+    (print-body body))
+  (let ((raw (analysis-constraints analysis)))
+    (handler-case
+        (multiple-value-bind (constraints rows types pending) (solve analysis)
+          (flet ((show-row (row) (term-text (normalise-row row rows types))))
+            (format t "  ~A: ~A -- ~A~%"
+                    (if pending "Candidate effect (unproved)" "Effect")
+                    (show-row (analysis-input analysis))
+                    (show-row (analysis-output analysis)))
+            (print-section "Row substitutions"
+                           (loop for id in (sorted-keys rows)
+                                 collect (format nil "R~D = ~A" id
+                                                 (show-row (gethash id rows)))))
+            (print-section "Type substitutions"
+                           (loop for id in (sorted-keys types)
+                                 for type = (gethash id types)
+                                 unless (equal type (list :type id))
+                                   collect (format nil "T~D = ~A" id (term-text type))))
+            (print-section "Derived constraints"
+                           (mapcar #'term-text (ldiff constraints raw)))
+            (print-section "Pending obligations" (mapcar #'term-text pending))))
+      (contradiction (failure)
+        (format t "  Failure: ~A~%" (contradiction-description failure)))
+      (solver-limit (limit)
+        (format t "  Solver limit: ~A~%" limit)))
+    (print-section "Raw constraints" (mapcar #'term-text raw)))
+  (terpri))
+
+;;; Experiments
+
+(fn curry-body () (-> () body)
+  (let ((curried (straight-body 0 '((:load :captured 1) (:call :captured 0))
+                                '((:local 0) (:local 1)))))
+    (straight-body 2 `((:bind 0) (:bind 1) (:make-closure ,curried)))))
+
+(fn use-curry-with (target) (-> ((list+ instruction)) body)
+  (straight-body 2
+                 (append '((:push-data "argument")) target
+                         (list (list :make-closure (curry-body)))
+                         '((:bind 0) (:call :local 0)
+                           (:bind 1) (:call :local 1)))))
+
+(deftype body-case () '(tuple string body))
+
+(defparameter *body-cases*
+  (list
+   (list "Self assign" (straight-body 1 '((:bind 0) (:load :local 0))))
+   (list "Two way assignment"
+         (straight-body 2 '((:bind 0) (:load :local 0) (:bind 1)
+                            (:load :local 1) (:bind 0) (:load :local 0))))
+   (list "Sequential assign"
+         (straight-body 3 '((:bind 0) (:load :local 0)
+                            (:bind 1) (:load :local 1)
+                            (:bind 2) (:load :local 2))))
+   (list "DROP" (straight-body 1 '((:bind 0))))
+   (list "DUP" (straight-body 1 '((:bind 0) (:load :local 0) (:load :local 0))))
+   (list "ROT" (straight-body 3 '((:bind 0) (:bind 1) (:bind 2)
+                                  (:load :local 1) (:load :local 0) (:load :local 2))))
+   (list "Push integer then bind"
+         (straight-body 1 '((:push-data 42) (:bind 0) (:load :local 0))))
+   (list "Integer versus atom"
+         (straight-body 1 '((:push-data 42) (:bind 0) (:push-data "foo") (:bind 0))))
+   (list "Call inert local"
+         (straight-body 1 '((:push-data 42) (:bind 0) (:call :local 0))))
+   (list "Load inert local"
+         (straight-body 1 '((:push-data 42) (:bind 0) (:load :local 0))))
+   (list "Call addition"
+         (straight-body 0 '((:push-data 2) (:push-data 3) (:call-addition))))
+   (list "Call addition with atom"
+         (straight-body 0 '((:push-data 2) (:push-data "foo") (:call-addition))))
+   (list "Contradiction in an unused closure"
+         (straight-body 0
+                        `((:make-closure
+                           ,(straight-body 0 '((:push-data 2) (:push-data "foo")
+                                               (:call-addition)))))))
+   (list "Polymorphic self-application"
+         (straight-body 1
+                        `((:make-closure
+                           ,(straight-body 1 '((:bind 0) (:load :local 0)
+                                               (:call :local 0))))
+                          (:bind 0) (:load :local 0) (:call :local 0))))
+   (list "Call closure without captures"
+         (straight-body 1
+                        `((:make-closure ,(straight-body 0 '((:push-data 7))))
+                          (:bind 0) (:call :local 0))))
+   (list "Finite recursive closure effect"
+         (straight-body 1
+                        `((:make-recursive-closure
+                           ,(straight-body 1 '((:bind 0) (:push-data 7))))
+                          (:bind 0) (:call :local 0))))
+   (list "Self-call equation (divergent at runtime)"
+         (straight-body 1
+                        `((:make-recursive-closure
+                           ,(straight-body 1 '((:bind 0) (:call :local 0))))
+                          (:bind 0) (:call :local 0))))
+   (list "Call unknown local"
+         (straight-body 1 '((:bind 0) (:call :local 0))))
+   (list "Captured integer through closure"
+         (straight-body 2
+                        `((:push-data 7) (:bind 0)
+                          (:make-closure
+                           ,(straight-body 0 '((:load :captured 0)) '((:local 0))))
+                          (:bind 1) (:call :local 1))))
+   (list "Capture forwarded through two closures"
+         (let* ((inner (straight-body 0 '((:load :captured 0)) '((:captured 0))))
+                (outer (straight-body 0 `((:make-closure ,inner)) '((:local 0)))))
+           (straight-body 3
+                          `((:push-data "foo") (:bind 0) (:make-closure ,outer)
+                            (:bind 1) (:call :local 1) (:bind 2) (:call :local 2)))))
+   (list "Curry body keeps its call obligation" (curry-body))
+   (list "Curry with inert target" (use-curry-with '((:push-data 3))))
+   (list "Curry with closure that pushes"
+         (use-curry-with `((:make-closure ,(straight-body 0 '((:push-data 3)))))))
+   (list "Curry with closure that consumes argument"
+         (use-curry-with `((:make-closure ,(straight-body 1 '((:bind 0)))))))
+   (list "One curry closure at different target types"
+         (straight-body 5
+                        `((:make-closure ,(curry-body)) (:bind 0)
+                          (:push-data "first") (:push-data 3)
+                          (:call :local 0) (:bind 1) (:call :local 1) (:bind 2) (:bind 3)
+                          (:push-data "second")
+                          (:make-closure ,(straight-body 1 '((:bind 0))))
+                          (:call :local 0) (:bind 4) (:call :local 4))))))
+
+(fn close-entry (body) (-> (body) analysis)
+  (let ((analysis (constrain-body body)))
+    (push (list :row= (analysis-input analysis) :empty)
+          (analysis-constraints analysis))
+    analysis))
+
+(deftype analysis-case () '(tuple string analysis))
+
+(defparameter *direct-cases*
+  (let ((r0 '(:row 0))
+        (r1 '(:row 1))
+        (r2 '(:row 2))
+        (t0 '(:type 0))
+        (t1 '(:type 1)))
+    (flet ((direct (name input output &rest constraints)
+             (list name (make-analysis :input input :output output
+                                       :constraints constraints))))
+      (list
+       (direct "Constructed rows" (row-cons t0 r0) (row-cons t1 r1)
+               `(:row= ,(row-cons t0 r0) ,(row-cons t1 r1)))
+       (direct "Open row remains open" r0 r0)
+       (direct "Open row equals empty" r0 :empty `(:row= ,r0 :empty))
+       (direct "Nonempty row versus empty" (row-cons t0 :empty) :empty
+               `(:row= ,(row-cons t0 :empty) :empty))
+       (direct "Recursive row" r0 (row-cons t0 r0) `(:row= ,r0 ,(row-cons t0 r0)))
+       (direct "Indirect recursive row" r0 r1
+               `(:row= ,r0 ,(row-cons t0 r1)) `(:row= ,r1 ,r0))
+       (direct "Call known closed closure" :empty r0
+               `(:call-effect (:closure :empty (:cons :int :empty)) :empty ,r0))
+       (direct "Mixed inert and closure target" r0 r2
+               `(:call-effect (:alternatives :int (:closure ,r1 (:cons :int ,r1)))
+                              ,r0 ,r2))
+       (direct "Mixed target with incompatible effects" r0 r2
+               `(:call-effect (:alternatives :int (:closure (:cons :int ,r1) ,r1))
+                              ,r0 ,r2))
+       (list "DUP on exactly empty entry"
+             (close-entry (straight-body 1 '((:bind 0) (:load :local 0) (:load :local 0)))))
+       (list "Push on exactly empty entry"
+             (close-entry (straight-body 0 '((:push-data 42)))))))))
+
+(fn main () (-> () null)
+  (dolist (case *body-cases*)
+    (destructuring-bind (name body) case
+      (print-analysis name (constrain-body body) body)))
+  (dolist (case *direct-cases*)
+    (destructuring-bind (name analysis) case
+      (print-analysis name analysis))))
+
+(main)

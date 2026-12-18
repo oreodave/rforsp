@@ -254,11 +254,20 @@ substitute that in the `effect-scheme's input/output rows and constraints."
     (tuple (eql :call-addition))
     (tuple (member :make-closure :make-recursive-closure) body)))
 
+(deftype terminator-jump ()
+  "Terminator that jumps to another block (by ID)."
+  `(tuple (eql :jump) (integer 0)))
+
+(deftype terminator-branch ()
+  "Terminator that branches to another block by popping a boolean from the
+stack."
+  `(tuple (eql :branch) (integer 0) (integer 0)))
+
 (deftype terminator ()
   "Types of terminators for `inst-block'."
   `(or (eql :end)
-       (tuple (eql :jump) (integer 0))
-       (tuple (eql :branch) (integer 0) (integer 0))))
+       terminator-jump
+       terminator-branch))
 
 (deftype inst-block ()
   "A collection of `instruction's with a `terminator'."
@@ -286,7 +295,7 @@ and a sequence of `inst-block's."
   (setf (analysis-output analysis) (row-cons type (analysis-output analysis))))
 
 (fn pop-type (analysis) (-> (analysis) value-type)
-  "Pop a type from the output row of the given `analysis'."
+  "Pop a type from the output row of `analysis'."
   (let ((output (analysis-output analysis)))
     (etypecase output
       (row-cons
@@ -296,8 +305,12 @@ and a sequence of `inst-block's."
          (setf (analysis-output analysis) remaining)
          type))
       ((or (eql :empty) row-variable)
-       ;; To ensure a type is available to pop, we need to set `output' = [ρ U]
-       ;; where ρ is a new unknown row and U is a new unknown type.
+       ;; To ensure a type is available to pop, we need to constrain `output' to
+       ;; actually be the row [U ρ] where ρ is a new unknown row and U is a new
+       ;; unknown type.
+
+       ;; NOTE: We permit (eql :empty) as it will introduce a contradiction,
+       ;; which the solver later notices and reports.
        (let* ((supply (analysis-supply analysis))
               (ρ (fresh-row supply))
               (U (fresh-type supply)))
@@ -317,10 +330,10 @@ of `locals' and `captures'."
 
 (fn constrain-call (target analysis)
     (-> (value-type analysis) row-variable)
-  "Given current output row ρ in `analysis', instantiate a fresh row σ and
-attach a `call-constraint' to `target' of [ρ → σ].
+  "Given current output row ρ in `analysis', allocate a fresh row σ and
+record CallEffect(`target', ρ, σ) in constraints.
 
-This sets the output row of `analysis' to σ."
+Set the output row of `analysis' to σ i.e. `target' has been called."
   (let ((after (fresh-row (analysis-supply analysis))))
     (push (list :call-effect target (analysis-output analysis) after)
           (analysis-constraints analysis))
@@ -328,39 +341,61 @@ This sets the output row of `analysis' to σ."
 
 (fn constrain-closure (body recursive-p analysis locals captures)
     (-> (body boolean analysis (list+ value-type) (list+ value-type)) row-cons)
+  "Constrain the construction of a closure with given `body'.
+
+Three steps:
+- Get the associated type-variables for the relevant capture slots.
+- Analyse `body' for input/output constraints with respect to those capture slots.
+- Push the overall type of the closure onto the stack.
+
+Manages both recursive and non-recursive closures."
   (let* ((supply (analysis-supply analysis))
          (self (when recursive-p
                  (list :recursive (fresh-type supply)
                        (fresh-row supply) (fresh-row supply))))
          (child-captures
-           (mapcar (lambda (source)
-                (destructuring-bind (kind index) source
-                  (slot-type kind index locals captures)))
-              (second body)))
+           (mapcar
+            (lambda (source)
+              (destructuring-bind (kind index) source
+                (slot-type kind index locals captures)))
+            (second body)))
          (boundary (copy-supply supply))
          (child (constrain-body body supply child-captures)))
-    (if self
-        (progn
-          (setf (analysis-constraints analysis)
-                (append (analysis-constraints child) (analysis-constraints analysis))
-                (analysis-closure-bodies analysis)
-                (append (analysis-closure-bodies child)
-                        (analysis-closure-bodies analysis)))
-          (push (list :row= (analysis-output child) (fourth self))
-                (analysis-constraints analysis))
-          (push (list :row= (analysis-input child) (row-cons self (third self)))
-                (analysis-constraints analysis))
-          (push-type self analysis))
-        (progn
-          (push child (analysis-closure-bodies analysis))
-          (push-type (generalise-effect child boundary) analysis)))))
+    (cond
+      (self
+       ;; Ensure all the constraints and closure bodies analysed are supplied
+       ;; back into `analysis'.
+       (setf (analysis-constraints analysis)
+             (append (analysis-constraints child) (analysis-constraints analysis))
+
+             (analysis-closure-bodies analysis)
+             (append (analysis-closure-bodies child)
+                     (analysis-closure-bodies analysis)))
+       ;; Equate the minted input/output rows of `self' to the input/output of
+       ;; the `child' analysis.
+       (destructuring-bind (tag type in-row out-row) self
+         (declare (ignore tag type))
+         (push (list :row= (analysis-input child) (row-cons self in-row))
+               (analysis-constraints analysis))
+         (push (list :row= (analysis-output child) out-row)
+               (analysis-constraints analysis)))
+       ;; Push the established type of `self' onto the stack.
+       (push-type self analysis))
+      (t
+       ;; Push the analysis of the closure body. 
+       (push child (analysis-closure-bodies analysis))
+       ;; Push the generalised effect 
+       (push-type (generalise-effect child boundary) analysis)))))
 
 (fn constrain-instruction (instruction analysis locals captures)
     (-> (instruction analysis (list+ value-type) (list+ value-type))
         t)
+  "Constrain the given `instruction'."
   (destructuring-bind (op &rest args) instruction
     (ecase op
       (:bind
+       ;; Bindings constrain the slot type - equated against the type currently
+       ;; on the stack.
        (let* ((local (elt locals (first args)))
               (type (pop-type analysis))
               (equation (list :type= local type)))
@@ -369,11 +404,17 @@ This sets the output row of `analysis' to σ."
                              :test #'constraint=))
            (push equation (analysis-constraints analysis)))))
       (:load
-       (push-type (slot-type (first args) (second args) locals captures) analysis))
+       ;; Loading is just pushing the type of the slot in question onto the
+       ;; stack.
+       (destructuring-bind (kind index) args
+         (push-type (slot-type kind index locals captures) analysis)))
       (:call
+       ;; Calling a slot requires constraining the slot in question via a
+       ;; CallEffect over the current `analysis-output'.
        (constrain-call (slot-type (first args) (second args) locals captures)
                        analysis))
       (:push-data
+       ;; Pushing any raw data is just [∀ρ. ρ → T ρ].
        (push-type (etypecase (first args)
                     (integer :int)
                     (string :atom))
@@ -384,8 +425,9 @@ This sets the output row of `analysis' to σ."
                           analysis locals captures)))))
 
 (fn constrain-body (body &optional (supply (make-supply)) captures)
-    (-> (body &optional supply (list+ value-type))
-        analysis)
+    (-> (body &optional supply (list+ value-type)) analysis)
+  "Constrain the given `body' by traversing through and analysing its accessible
+blocks, constraining their instructions and producing an `analysis'."
   (destructuring-bind (local-count capture-sources blocks) body
     (declare (ignore capture-sources))
     (let* ((locals (loop repeat local-count collect (fresh-type supply)))
@@ -394,8 +436,23 @@ This sets the output row of `analysis' to σ."
       (destructuring-bind (instructions terminator) (first blocks)
         (dolist (instruction instructions)
           (constrain-instruction instruction analysis locals captures))
-        (unless (eq terminator :end)
-          (error "Unsupported terminator ~S." terminator)))
+        (etypecase terminator
+          ((eql :end)
+           ;; Constrain body's overall output row by the current output row.
+           )
+          (terminator-jump
+           ;; Constrain the current output row with the initial input row of the
+           ;; continuation being jumped to.
+           (error "JUMP terminator unsupported"))
+          (terminator-branch
+           #|
+           1) Pop a type off the stack and correlate it to a `:type :bool'.
+           2) JOIN the outputs of the two continuations.
+           3) Constrain the current output row with the initial input row of
+           both continuations.
+           4) Merge the current analysis with the analysis of the sub-branches.
+           |#
+           (error "BRANCH terminator unsupported"))))
       analysis)))
 
 ;;; Constraint solving
@@ -409,19 +466,26 @@ This sets the output row of `analysis' to σ."
 (defconstant *call-obligation-depth-limit* 64)
 
 (fn contradiction (control &rest arguments) (-> (string &rest t) nil)
+  "Create a `contradiction' error."
   (error 'contradiction :description (apply #'format nil control arguments)))
 
 (fn resolve-row (row bindings)
     (-> (row hash-table) row)
-  (cond ((typep row 'row-variable)
-         (let ((binding (gethash (second row) bindings)))
-           (if binding (resolve-row binding bindings) row)))
-        ((typep row 'row-cons)
-         (row-cons (second row) (resolve-row (third row) bindings)))
-        (t row)))
+  "Fully resolve a given `row', following equivalences in `bindings'."
+  (etypecase row
+    ((eql :empty) row)
+    (row-variable
+     (uiop:if-let ((binding (gethash (second row) bindings)))
+       (resolve-row binding bindings)
+       row))
+    (row-cons
+     (destructuring-bind (tag head tail) row
+       (declare (ignore tag))
+       (row-cons head (resolve-row tail bindings))))))
 
 (fn row-occurs-p (variable row)
     (-> (row-variable row) boolean)
+  "Check if the given `row-variable' is a component of `row'."
   (or (equal variable row)
       (and (typep row 'row-cons) (row-occurs-p variable (third row)))))
 

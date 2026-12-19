@@ -225,8 +225,8 @@ substitute that in the `effect-scheme's input/output rows and constraints."
   (destructuring-bind (tag variables input output constraints) scheme
     (declare (ignore tag))
     (let ((substitutions
-            (loop for variable in variables
-                  collect (cons variable
+            (loop :for variable :in variables
+                  :collect (cons variable
                                 (if (typep variable 'type-variable)
                                     (fresh-type supply)
                                     (fresh-row supply))))))
@@ -256,12 +256,12 @@ substitute that in the `effect-scheme's input/output rows and constraints."
 
 (deftype terminator-jump ()
   "Terminator that jumps to another block (by ID)."
-  `(tuple (eql :jump) (integer 0)))
+  `(tuple (eql :jump) (satisfies inst-block-p)))
 
 (deftype terminator-branch ()
   "Terminator that branches to another block by popping a boolean from the
 stack."
-  `(tuple (eql :branch) (integer 0) (integer 0)))
+  `(tuple (eql :branch) (satisfies inst-block-p) (satisfies inst-block-p)))
 
 (deftype terminator ()
   "Types of terminators for `inst-block'."
@@ -273,13 +273,16 @@ stack."
   "A collection of `instruction's with a `terminator'."
   `(tuple (list+ instruction) terminator))
 
+(fn inst-block-p (obj) (-> (t) boolean)
+  (typep obj 'inst-block))
+
 (deftype body ()
   "A body of SIR code, composed of a number of local variables, capture `slot's,
 and a sequence of `inst-block's."
   `(tuple
     (integer 0)
     (list+ slot)
-    (tuple inst-block)))
+    inst-block))
 
 ;; A body contains a local count, capture sources, and blocks.
 ;; Each block pairs an instruction list with a terminator.
@@ -288,7 +291,7 @@ and a sequence of `inst-block's."
         body)
   "Construct a `body' with the given `local-count', a single block of
 `instructions' that terminate in :end, and given `captures'."
-  (list local-count captures (list (list instructions :end))))
+  (list local-count captures (list instructions :end)))
 
 (fn push-type (type analysis) (-> (value-type analysis) row-cons)
   "Push the given `type' into the output row of `analysis'."
@@ -428,32 +431,35 @@ Manages both recursive and non-recursive closures."
     (-> (body &optional supply (list+ value-type)) analysis)
   "Constrain the given `body' by traversing through and analysing its accessible
 blocks, constraining their instructions and producing an `analysis'."
-  (destructuring-bind (local-count capture-sources blocks) body
-    (declare (ignore capture-sources))
-    (let* ((locals (loop repeat local-count collect (fresh-type supply)))
-           (input (fresh-row supply))
-           (analysis (make-analysis :supply supply :input input :output input)))
-      (destructuring-bind (instructions terminator) (first blocks)
-        (dolist (instruction instructions)
-          (constrain-instruction instruction analysis locals captures))
-        (etypecase terminator
-          ((eql :end)
-           ;; Constrain body's overall output row by the current output row.
-           )
-          (terminator-jump
-           ;; Constrain the current output row with the initial input row of the
-           ;; continuation being jumped to.
-           (error "JUMP terminator unsupported"))
-          (terminator-branch
-           #|
-           1) Pop a type off the stack and correlate it to a `:type :bool'.
-           2) JOIN the outputs of the two continuations.
-           3) Constrain the current output row with the initial input row of
-           both continuations.
-           4) Merge the current analysis with the analysis of the sub-branches.
-           |#
-           (error "BRANCH terminator unsupported"))))
-      analysis)))
+  (dlet* (((local-count capture-sources entry) body)
+          (locals (loop :repeat local-count :collect (fresh-type supply))))
+    (labels
+        ((constrain-block (b &optional (input (fresh-row supply)))
+           (dlet* (((insts term) b)
+                   (analysis (make-analysis :supply supply :input input :output input)))
+             (dolist (inst insts)
+               (constrain-instruction inst analysis locals captures))
+             (etypecase term
+               ((eql :end)
+                ;; Constrain body's overall output row by the current output
+                ;; row.
+                )
+               (terminator-jump
+                ;; Constrain the current output row with the initial input row
+                ;; of the continuation being jumped to.
+                (error "JUMP terminator unsupported"))
+               (terminator-branch
+                #|
+                1) Pop a type off the stack and correlate it to a `:type :bool'.
+                2) JOIN the outputs of the two continuations.
+                3) Constrain the current output row with the initial input row
+                of both continuations.
+                4) Merge the current analysis with the analysis of the
+                sub-branches.
+                |#
+                (error "BRANCH terminator unsupported")))
+             analysis)))
+      (constrain-block entry))))
 
 ;;; Constraint solving
 
@@ -475,9 +481,10 @@ blocks, constraining their instructions and producing an `analysis'."
   (etypecase row
     ((eql :empty) row)
     (row-variable
-     (uiop:if-let ((binding (gethash (second row) bindings)))
-       (resolve-row binding bindings)
-       row))
+     (let ((binding (gethash (second row) bindings)))
+       (if binding
+           (resolve-row binding bindings)
+           row)))
     (row-cons
      (destructuring-bind (tag head tail) row
        (declare (ignore tag))
@@ -491,36 +498,54 @@ blocks, constraining their instructions and producing an `analysis'."
 
 (fn solve-rows (constraints)
     (-> ((list+ constraint)) (values (list+ constraint) hash-table))
-  (let ((bindings (make-hash-table))
-        (pending constraints))
-    (labels ((bind-row (variable row)
-               (when (row-occurs-p variable row)
-                 (contradiction "Recursive row: ~A = ~A"
-                                (term-text variable) (term-text row)))
-               (setf (gethash (second variable) bindings) row)))
-      (loop while pending
-            for equation = (pop pending)
-            when (eq (first equation) :row=)
-              do (let ((left (resolve-row (second equation) bindings))
-                       (right (resolve-row (third equation) bindings)))
-                   (cond
-                     ((equal left right))
-                     ((typep left 'row-variable) (bind-row left right))
-                     ((typep right 'row-variable) (bind-row right left))
-                     ((and (typep left 'row-cons) (typep right 'row-cons))
-                      (let ((derived (remove-if
-                                      (lambda (item) (equal (second item) (third item)))
-                                      (list (list :type= (second left) (second right))
-                                            (list :row= (third left) (third right))))))
-                        (setf pending (append derived pending)
-                              constraints
-                              (append (remove-if
-                                       (lambda (item)
-                                         (member item constraints :test #'constraint=))
-                                       derived)
-                                      constraints))))
-                     (t (contradiction "Stack-height contradiction: ~A = ~A"
-                                       (term-text left) (term-text right)))))))
+  "Attempt to produce a solution `hash-table' from the sequence of `constraint's
+provided, associating `row-variable's to their reduced and completely solved
+form, found by traversing the `row-constraint's present.
+
+Reports `contradiction' for any failures during solving."
+  (let ((bindings (make-hash-table)))
+    (flet ((bind-row (variable row)
+             ;; Error if this establishes a recursive row.
+             (when (row-occurs-p variable row)
+               (contradiction "Recursive row: ~A = ~A"
+                              (term-text variable) (term-text row)))
+             ;; Otherwise establish the binding.
+             (setf (gethash (second variable) bindings) row))
+           (row-equation-p (constraint)
+             (typep constraint 'row-constraint)))
+      (loop
+        :with pending := (remove-if-not #'row-equation-p constraints)
+        :while pending
+        :for (tag left-row right-row) := (pop pending)
+        :for (left right)             := (mapcar ($<< (resolve-row bindings)) (list left-row right-row))
+        :for rows                     := (list left right)
+        ;; We want to establish that `(= left right)'.  Ideally these would be
+        ;; `equal', but otherwise we should check their types further.
+        :if (not (equal left right)) :do
+          (typecase (list left right)
+            ((tuple row-variable t)
+             (bind-row left right))
+            ((tuple t row-variable)
+             (bind-row right left))
+            ((tuple row-cons row-cons)
+             (dlet* ((((head-left tail-left) (head-right tail-right))
+                      (mapcar #'cdr (list left right)))
+                     (type-eq (list :type= head-left head-right))
+                     (row-eq (list :row= tail-left tail-right)))
+               ;; Append the `type-constraint' on the heads to `constraints' if
+               ;; it's non-trivial and unique.
+               (unless (or (equal head-left head-right)
+                           (member type-eq constraints :test #'constraint=))
+                 (setf constraints (cons type-eq constraints)))
+               ;; Append the `row-constraint' on the tails to both `constraints'
+               ;; and `pending' if it's non-trivial and unique.
+               (unless (or (equal tail-left tail-right)
+                           (member row-eq constraints :test #'constraint=))
+                 (setf constraints (cons row-eq constraints))
+                 (setf pending (cons row-eq pending)))))
+            (otherwise
+             (contradiction "Stack-height contradiction: ~A = ~A"
+                            (term-text left) (term-text right))))))
     (values constraints bindings)))
 
 (fn type-rank (type) (-> (value-type) (integer 0))
@@ -529,123 +554,195 @@ blocks, constraining their instructions and producing an `analysis'."
               :alternatives)))
 
 (fn sorted-keys (table) (-> (hash-table) (list+ (integer 0)))
-  (sort (loop for key being the hash-keys of table collect key) #'<))
+  (loop :for key :being :the :hash-keys :of table
+        :collect key :into keys
+        :finally (return (sort keys #'<))))
 
 (fn solve-types (constraints) (-> ((list+ constraint)) hash-table)
+  "Attempt to produce a solution `hash-table' from the sequence of `constraints'
+provided, associating `type-variable's to their reduced and completely solved
+form, found by traversing the `type-constraint's present.
+
+Reports `contradiction' for any failures during solving."
   ;; Type equations form an undirected graph. A component has at most one concrete type.
   (let ((edges (make-hash-table :test 'equal))
         (variables (make-hash-table))
         (bindings (make-hash-table)))
-    (loop for (tag left right) in constraints
-          when (eq tag :type=)
-            do (push right (gethash left edges))
-               (push left (gethash right edges))
-               (dolist (type (list left right))
-                 (when (typep type 'type-variable)
-                   (setf (gethash (second type) variables) type))))
-    (dolist (id (sorted-keys variables))
-      (unless (gethash id bindings)
-        (let ((pending (list (gethash id variables)))
-              (seen (make-hash-table :test 'equal))
-              (aliases nil)
-              (concrete nil))
-          (loop while pending
-                for type = (pop pending)
-                unless (gethash type seen)
-                  do (setf (gethash type seen) t)
-                     (if (typep type 'type-variable)
-                         (push (second type) aliases)
-                         (push type concrete))
-                     (setf pending (append (gethash type edges) pending)))
-          (when (rest concrete)
-            (contradiction "Type contradiction: [~{~A~^,~}]"
-                           (mapcar #'term-text (stable-sort concrete #'< :key #'type-rank))))
-          (let ((representative (or (first concrete) (gethash id variables))))
-            (dolist (alias aliases)
-              (setf (gethash alias bindings) representative))))))
-    ;; An equality between concrete types can have no variable node.
-    (loop for (tag left right) in constraints
-          when (and (eq tag :type=)
-                    (not (or (typep left 'type-variable)
-                             (typep right 'type-variable)))
-                    (not (equal left right)))
-            do (contradiction "Type contradiction: ~A = ~A"
-                              (term-text left) (term-text right)))
+    ;; Establish the type `variables' present within the set of constraints,
+    ;; connecting them together in `edges'.
+    (loop :for (tag left right) :in constraints
+          :when (eq tag :type=) :do
+            (push right (gethash left edges))
+            (push left (gethash right edges))
+            (dolist (type (list left right))
+              (when (typep type 'type-variable)
+                (setf (gethash (second type) variables) type))))
+    ;; Iterate through variables 1-at-a-time and construct adequate `bindings'
+    ;; for them.
+    (loop :for id :in (sorted-keys variables)
+          :unless (gethash id bindings) :do
+            (loop
+              ;; Traverse the connected edges of `id', separating out those that
+              ;; are `type-variable's vs actual "concrete" types.
+              :with aliases := nil
+              :with concrete := nil
+
+              ;; Classic DFS setup
+              :with seen := (make-hash-table :test 'equal)
+              :with pending := (list (gethash id variables))
+              :while pending
+              :for type := (pop pending)
+              :unless (gethash type seen) :do
+                (setf (gethash type seen) t)
+                ;; Sort this unique `type' into one of the categories
+                (if (typep type 'type-variable)
+                    (push (second type) aliases)
+                    (push type concrete))
+                (setf pending (append (gethash type edges) pending))
+              :finally
+              (progn
+                ;; Multiple differing concrete types are a contradiction.
+                (when (rest concrete)
+                  (contradiction "Type contradiction: [~{~A~^,~}]"
+                                 (mapcar #'term-text (stable-sort concrete #'< :key #'type-rank))))
+                ;; Update all the aliases with this concrete type by binding
+                ;; them to the best candidate solution.  This caches the
+                ;; solution across the entire equivalence class.
+                (let ((representative (or (first concrete) (gethash id variables))))
+                  (dolist (alias aliases)
+                    (setf (gethash alias bindings) representative))))))
+    ;; After solving, run through all type constraints and ensure there are no
+    ;; equalities between differing concrete types (may not be caught by the
+    ;; graph traversal).
+    (loop
+      :for (tag left right) :in (remove-if-not ($<< (typep 'type-constraint)) constraints)
+      :when (not (or (typep left 'type-variable)
+                     (typep right 'type-variable)
+                     (equal left right)))
+        :do (contradiction "Type contradiction: ~A = ~A"
+                           (term-text left) (term-text right)))
     bindings))
 
 (fn normalise-type (type bindings) (-> (value-type hash-table) value-type)
+  "Normalise the given `type' to the representative within its equivalence class
+via `bindings'."
   (if (typep type 'type-variable)
       (gethash (second type) bindings type)
       type))
 
-(fn normalise-row (row rows types) (-> (row hash-table hash-table) row)
+(fn normalise-row (row b-rows b-types) (-> (row hash-table hash-table) row)
+  "Normalise the given `row' using the solution from `solve-rows' (`b-rows') and
+`solve-types' (`b-types'), resolving row subsitutions and normalising each stack
+item's type (see `normalise-type')."
   (labels ((normalise-heads (row)
-             (if (typep row 'row-cons)
-                 (row-cons (normalise-type (second row) types)
-                           (normalise-heads (third row)))
-                 row)))
-    (normalise-heads (resolve-row row rows))))
+             (etypecase row
+               (row-cons
+                (row-cons (normalise-type (second row) b-types)
+                          (normalise-heads (third row))))
+               ((or row-variable (eql :empty))
+                ;; Any `row-variable' present must be unbound due to
+                ;; `resolve-row', so happy to return it.
+                row))))
+    (normalise-heads (resolve-row row b-rows))))
 
 (fn dispatch (target before after supply)
     (-> (value-type row row supply) (list+ constraint))
-  (case (if (consp target) (first target) target)
-    (:alternatives
-     (loop for option in (rest target)
-           append (dispatch option before after supply)))
-    (:addition
+  "Translate CallEffect(target, before, after), where `target' is a fully resolved
+`value-type', into simpler row constraints for the solver to verify."
+  (etypecase target
+    ;; addition :: ∀ ρ . [int int ρ -> int ρ]
+    ((eql :addition)
      (let* ((rest (fresh-row supply))
             (result (row-cons :int rest)))
        (list (list :row= before (row-cons :int result))
              (list :row= after result))))
-    (:closure
-     (list (list :row= before (second target)) (list :row= after (third target))))
-    (:forall
+    ;; Any other `atomic-type' can only be presumed to push itself onto the
+    ;; stack - hence the `row-cons'.
+    (atomic-type
+     (list (list :row= after (row-cons target before))))
+    ;; Any `type-variable' must leave its call-effect pending.
+    (type-variable
+     (list (list :call-effect target before after)))
+    ;; Relate the closure's effect to the call effect.
+    (closure-type
+     (list (list :row= before (second target))
+           (list :row= after (third target))))
+    (recursive-closure-type
+     (list (list :row= before (third target))
+           (list :row= after (fourth target))))
+    ;; Instantiate the effect-scheme to get fresh row variables and constraints,
+    ;; then relate the instantiated effect to the call effect.
+    (effect-scheme
      (multiple-value-bind (input output constraints) (instantiate-effect target supply)
-       (list* (list :row= before input) (list :row= after output) constraints)))
-    (:recursive
-     (list (list :row= before (third target)) (list :row= after (fourth target))))
-    (otherwise (list (list :row= after (row-cons target before))))))
+       (list* (list :row= before input)
+              (list :row= after output) constraints)))
+    ;; Collect all constraints related to dispatching on the alternate types.
+    (alternatives-type
+     (loop :for option :in (rest target)
+           :append (dispatch option before after supply)))))
 
 (fn solve (analysis)
     (-> (analysis) (values (list+ constraint) hash-table hash-table
                            (list+ call-constraint)))
-  ;; Check contradictions in each definition before discharging its obligations at use sites.
+  ;; Check contradictions in each definition before discharging its obligations
+  ;; at use sites.
   (dolist (child (analysis-closure-bodies analysis))
     (solve child))
-  ;; A discharged call adds equations that can make another call ready.
-  (let* ((supply (copy-supply (analysis-supply analysis)))
-         (constraints (analysis-constraints analysis))
-         (depths (make-hash-table))
-         (obligations (remove-if-not (lambda (c) (eq (first c) :call-effect))
-                                     constraints)))
-    (loop
-      (multiple-value-bind (derived rows) (solve-rows constraints)
-        (let* ((types (solve-types derived))
-               (ready (find-if (lambda (obligation)
-                                 (not (typep
-                                       (normalise-type (second obligation) types)
-                                       'type-variable)))
-                               obligations)))
-          (unless ready
-            (return (values derived rows types obligations)))
-          (destructuring-bind (tag target before after) ready
-            (declare (ignore tag))
-            (let* ((depth (gethash ready depths 0))
-                   (emitted (dispatch (normalise-type target types) before after supply))
-                   (new (remove-if (lambda (item)
-                                     (member item derived :test #'constraint=))
-                                   emitted))
-                   (calls (remove-if-not (lambda (item) (typep item 'call-constraint))
-                                         new)))
-              (when (and calls (>= depth *call-obligation-depth-limit*))
-                (error 'solver-limit
-                       :format-control "Call obligations exceeded depth ~D."
-                       :format-arguments (list *call-obligation-depth-limit*)))
-              (dolist (call calls)
-                (setf (gethash call depths) (1+ depth)))
-              (setf constraints (append new derived)
-                    obligations
-                    (append calls (remove ready obligations :test #'constraint=))))))))))
+  #|
+  Otherwise we have 3 things to do:
+  - Solve rows
+  - Solve types
+  - Recursively `dispatch' any `call-constraint's where `target' is something
+  other than a `type-variable' (i.e. could be `dispatch'ed on).
+  |#
+  (loop
+    ;; Construct a new `supply' and extract the `constraints' of the analysis.
+    :with supply      := (->> analysis analysis-supply copy-supply)
+    :with constraints := (analysis-constraints analysis)
+    ;; Hashmap for tracking depth of obligation resolution.
+    :with depths      := (make-hash-table)
+    ;; Call obligations tracked over iterations.
+    :with obligations := (remove-if-not ($>> first (eq :call-effect)) constraints)
+
+    ;; We need to `solve-row's to `solve-type's, which will allow us to actually
+    ;; normalise stuff.
+    :for (derived rows) := (multiple-value-list (solve-rows constraints))
+    :for types := (solve-types derived)
+    ;; Find a `call-constraint' in obligations which has a resolved target.
+    :for ready := (-<< ($<< second (normalise-type types)
+                            (typep 'type-variable))
+                       (find-if-not obligations))
+    ;; If there isn't one, we are done.  Return final derived constraints, row
+    ;; bindings, type bindings, and call constraints.
+    :unless ready
+      :return (values derived rows types obligations)
+    ;; Otherwise, normalise the target type and attempt to `dispatch' on it,
+    ;; producing new constraints.
+    :do
+    (dlet* (((tag target before after) ready)
+            (depth (gethash ready depths 0))
+            ;; Get the new constraints from dispatching on the target.
+            (new (remove-if
+                  ($<< (member derived :test #'constraint=))
+                  (dispatch (normalise-type target types) before after supply)))
+            ;; Find the constraints within `new' which are `call-constraint's.
+            (calls (remove-if-not ($<< (typep 'call-constraint)) new)))
+      ;; Error out if the depth of new call constraint obligations are beyond
+      ;; our limit.
+      (when (and calls (>= depth *call-obligation-depth-limit*))
+        (error 'solver-limit
+               :format-control "Call obligations exceeded depth ~D."
+               :format-arguments (list *call-obligation-depth-limit*)))
+      ;; Track call depth for each new call constraint.
+      (mapc ($<< (gethash depths) (setf (1+ depth))) calls)
+      (setf
+       ;; Append the new constraints 
+       constraints (append new derived)
+       ;; Append any new call effect obligations and remove the one we're
+       ;; working on.
+       obligations
+       (->> (remove ready obligations :test #'constraint=)
+            (append calls))))))
 
 ;;; Trace
 
@@ -655,16 +752,16 @@ blocks, constraining their instructions and producing an `analysis'."
     (when slots
       (format t "    Slots: ~A~%" slots))
     (loop
-      for block-id from 0
-      for block in blocks
-      for (insts terminator) = block
-      do (format t "    Block[~a]:~%" block-id)
-      do
+      :for block-id :from 0
+      :for block :in blocks
+      :for (insts terminator) := block
+      :do (format t "    Block[~a]:~%" block-id)
+      :do
       (loop
-        for inst-id from 0
-        for inst in insts
-        do (format t "      [~a]: ~A~%" inst-id inst))
-      do (format t "      Terminator: ~A~%" terminator))))
+        :for inst-id :from 0
+        :for inst :in insts
+        :do (format t "      [~a]: ~A~%" inst-id inst))
+      :do (format t "      Terminator: ~A~%" terminator))))
 
 (fn print-section (heading lines) (-> (string (list+ string)) null)
   (when lines
@@ -684,14 +781,14 @@ blocks, constraining their instructions and producing an `analysis'."
                     (show-row (analysis-input analysis))
                     (show-row (analysis-output analysis)))
             (print-section "Row substitutions"
-                           (loop for id in (sorted-keys rows)
-                                 collect (format nil "R~D = ~A" id
-                                                 (show-row (gethash id rows)))))
+                           (loop :for id :in (sorted-keys rows)
+                                 :collect (format nil "R~D = ~A" id
+                                                  (show-row (gethash id rows)))))
             (print-section "Type substitutions"
-                           (loop for id in (sorted-keys types)
-                                 for type = (gethash id types)
-                                 unless (equal type (list :type id))
-                                   collect (format nil "T~D = ~A" id (term-text type))))
+                           (loop :for id :in (sorted-keys types)
+                                 :for type := (gethash id types)
+                                 :unless (equal type (list :type id))
+                                   :collect (format nil "T~D = ~A" id (term-text type))))
             (print-section "Derived constraints"
                            (mapcar #'term-text (ldiff constraints raw)))
             (print-section "Pending obligations" (mapcar #'term-text pending))))

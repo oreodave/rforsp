@@ -96,9 +96,16 @@ sequence of constraints.
 This effect is [ρ → σ] for given rows ρ,σ."
   '(tuple (eql :call-effect) value-type row row))
 
+(deftype join-constraint ()
+  "Constraint joining two branch output rows into a result row."
+  '(tuple (eql :join-rows) row row row))
+
+(deftype obligation ()
+  '(or call-constraint join-constraint))
+
 (deftype constraint ()
   "Generalised types of constraints."
-  '(or type-constraint row-constraint call-constraint))
+  '(or type-constraint row-constraint obligation))
 
 (deftype term ()
   "Generalised type for items that may be in play within rFST."
@@ -176,7 +183,10 @@ This effect is [ρ → σ] for given rows ρ,σ."
      (format nil "~A = ~A" (term-text (second term))
              (term-text (third term))))
     (call-constraint
-     (format nil "CallEffect(~{~A~^, ~})" (mapcar #'term-text (cdr term))))))
+     (format nil "CallEffect(~{~A~^, ~})" (mapcar #'term-text (cdr term))))
+    (join-constraint
+     (format nil "JoinRows(~A, ~A -> ~A)" (term-text (second term))
+             (term-text (third term)) (term-text (fourth term))))))
 
 (fn generalise-effect (analysis boundary) (-> (analysis supply) effect-scheme)
   "Given the `analysis' of some closure body, generalise it into an `effect-scheme'.
@@ -328,31 +338,30 @@ and a sequence of `inst-block's."
          U)))))
 
 (fn join-rows (left right)
-    (-> (row row) row)
-  "Join two materialised rows, retaining alternatives at differing heads."
+    (-> (row row) (or null row))
+  "Join two rows, retaining alternatives at differing heads.
+Return nil when the available rows do not determine their relative heights."
   (cond
     ((equal left right) left)
     ((and (typep left 'row-cons) (typep right 'row-cons))
-     (destructuring-bind (left-tag left-head left-tail) left
-       (declare (ignore left-tag))
-       (destructuring-bind (right-tag right-head right-tail) right
-         (declare (ignore right-tag))
-         (row-cons
-          (if (equal left-head right-head)
-              left-head
-              (cons :alternatives
-                    (labels ((members (type)
-                               (if (typep type 'alternatives-type)
-                                   (mapcan #'members (rest type))
-                                   (list type))))
-                      (remove-duplicates (append (members left-head)
-                                                 (members right-head))
-                                         :test #'equal :from-end t))))
-          (join-rows left-tail right-tail)))))
-    ((and (typep left 'row-variable) (not (row-occurs-p left right)))
-     (error 'solver-limit :format-control "Branch rows have unresolved tails."))
-    ((and (typep right 'row-variable) (not (row-occurs-p right left)))
-     (error 'solver-limit :format-control "Branch rows have unresolved tails."))
+     (dlet* (((left-tag left-head left-tail) left)
+             ((right-tag right-head right-tail) right))
+       (let ((tail (join-rows left-tail right-tail)))
+         (when tail
+           (let ((head (if (equal left-head right-head)
+                           left-head
+                           ;; construct flat alternative types.
+                           (cons :alternatives
+                                 (labels ((members (type)
+                                            (if (typep type 'alternatives-type)
+                                                (mapcan #'members (rest type))
+                                                (list type))))
+                                   (remove-duplicates (append (members left-head)
+                                                              (members right-head))
+                                                      :test #'equal :from-end t)))))))
+           (row-cons head tail)))))
+    ((and (typep left 'row-variable) (not (row-occurs-p left right))) nil)
+    ((and (typep right 'row-variable) (not (row-occurs-p right left))) nil)
     (t (contradiction "Branch rows have different heights: ~A and ~A"
                       (term-text left) (term-text right)))))
 
@@ -504,14 +513,16 @@ blocks, constraining their instructions and producing an `analysis'."
                   (let* ((true-analysis (constrain-block true (analysis-output analysis)))
                          (false-analysis (constrain-block false (analysis-output analysis)))
                          (true-output (analysis-output true-analysis))
-                         (false-output (analysis-output false-analysis)))
+                         (false-output (analysis-output false-analysis))
+                         (result (fresh-row supply)))
                     (setf
                      ;; Overall output of the analysis is the JOIN of the outputs of the branches.
-                     (analysis-output analysis) (join-rows true-output false-output)
+                     (analysis-output analysis) result
                      ;; Push all the new constraints into the store.
                      (analysis-constraints analysis)
                      (append (analysis-constraints false-analysis)
                              (analysis-constraints true-analysis)
+                             (list (list :join-rows true-output false-output result))
                              (analysis-constraints analysis))
                      ;; Push all new closure body analysis into the store.
                      (analysis-closure-bodies analysis)
@@ -751,68 +762,74 @@ item's type (see `normalise-type')."
 
 (fn solve (analysis)
     (-> (analysis) (values (list+ constraint) hash-table hash-table
-                           (list+ call-constraint)))
+                           (list+ obligation)))
   ;; Check contradictions in each definition before discharging its obligations
   ;; at use sites.
   (dolist (child (analysis-closure-bodies analysis))
     (solve child))
-  #|
-  Otherwise follow this procedure:
-  1) Solve rows
-  2) Solve types
-  3) Recursively `dispatch' any `call-constraint's where `target' is something
-  other than a `type-variable' (i.e. the `CallEffect' can be discharged).
-  4) This produces new constraints which may solve other types and rows
-  previously left unbound, so recur to (1).
-  |#
+  ;; Each discharged obligation can resolve types or rows for another.
   (loop
     ;; Construct a new `supply' and extract the `constraints' of the analysis.
     :with supply      := (->> analysis analysis-supply copy-supply)
     :with constraints := (analysis-constraints analysis)
     ;; Hashmap for tracking depth of obligation resolution.
     :with depths      := (make-hash-table)
-    ;; Call obligations tracked over iterations.
-    :with obligations := (remove-if-not ($>> first (eq :call-effect)) constraints)
+    :with obligations := (remove-if-not ($<< (typep 'obligation)) constraints)
 
     ;; We need to `solve-row's to `solve-type's, which will allow us to actually
     ;; normalise stuff.
     :for (derived rows) := (multiple-value-list (solve-rows constraints))
     :for types := (solve-types derived)
     ;; Find a `call-constraint' in obligations which has a resolved target.
-    :for ready := (-<< ($<< second (normalise-type types)
-                            (typep 'type-variable))
-                       (find-if-not obligations))
-    ;; If there isn't one, we are done.  Return final derived constraints, row
-    ;; bindings, type bindings, and call constraints.
-    :unless ready
+    :for ready := (find-if
+                   (lambda (x)
+                     (and (typep x 'call-constraint)
+                          (not (typep (normalise-type (second x) types)
+                                      'type-variable))))
+                   obligations)
+    ;; If there isn't a `ready', find a `join-constraint' in obligations which
+    ;; can actually be joined right now.
+    :for join-work :=
+                   (unless ready
+                     (loop :for obligation :in obligations
+                           :when (typep obligation 'join-constraint) :do
+                             (let ((joined (join-rows
+                                            (normalise-row (second obligation) rows types)
+                                            (normalise-row (third obligation) rows types))))
+                               (when joined
+                                 (return (list obligation joined))))))
+    :unless (or ready join-work)
+      ;; If we can't find obligations of either type, we're done.
       :return (values derived rows types obligations)
-    ;; Otherwise, normalise the target type and attempt to `dispatch' on it,
-    ;; producing new constraints.
-    :do
-    (dlet* (((tag target before after) ready)
-            (depth (gethash ready depths 0))
-            ;; Get the new constraints from dispatching on the target.
-            (new (remove-if
-                  ($<< (member derived :test #'constraint=))
-                  (dispatch (normalise-type target types) before after supply)))
-            ;; Find the constraints within `new' which are `call-constraint's.
-            (calls (remove-if-not ($<< (typep 'call-constraint)) new)))
-      ;; Error out if the depth of new call constraint obligations are beyond
-      ;; our limit.
-      (when (and calls (>= depth *call-obligation-depth-limit*))
-        (error 'solver-limit
-               :format-control "Call obligations exceeded depth ~D."
-               :format-arguments (list *call-obligation-depth-limit*)))
-      ;; Track call depth for each new call constraint.
-      (mapc ($<< (gethash depths) (setf (1+ depth))) calls)
-      (setf
-       ;; Append the new constraints 
-       constraints (append new derived)
-       ;; Append any new call effect obligations and remove the one we're
-       ;; working on.
-       obligations
-       (->> (remove ready obligations :test #'constraint=)
-            (append calls))))))
+    :if ready :do
+      ;; Normalise the target type and attempt to `dispatch' on it, producing
+      ;; new constraints.
+      (dlet* (((tag target before after) ready)
+              (depth (gethash ready depths 0))
+              ;; Get the new constraints from dispatching on the target.
+              (new (remove-if
+                    ($<< (member derived :test #'constraint=))
+                    (dispatch (normalise-type target types) before after supply)))
+              ;; Find the constraints within `new' which are `call-constraint's.
+              (calls (remove-if-not ($<< (typep 'call-constraint)) new))
+              (new-obligations (remove-if-not ($<< (typep 'obligation)) new)))
+        ;; Error out if the depth of new call constraint obligations are beyond
+        ;; our limit.
+        (when (and calls (>= depth *call-obligation-depth-limit*))
+          (error 'solver-limit
+                 :format-control "Call obligations exceeded depth ~D."
+                 :format-arguments (list *call-obligation-depth-limit*)))
+        ;; Track call depth for each new call constraint.
+        (mapc ($<< (gethash depths) (setf (1+ depth))) calls)
+        (setf constraints (append new derived)
+              obligations (append new-obligations
+                                  (remove ready obligations :test #'constraint=))))
+    :else :do
+      ;; Add the row constraint between the join and the initial obligation, and
+      ;; remove the obligation.
+      (destructuring-bind (ready-join joined) join-work
+        (setf constraints (cons (list :row= (fourth ready-join) joined) derived)
+              obligations (remove ready-join obligations :test #'constraint=)))))
 
 ;;; Trace
 
@@ -1012,6 +1029,16 @@ the empty row."
          (straight-body 0 nil nil
                         '(:branch (nil (:jump (((:push-data 10)) :end)))
                           (((:push-data 20)) :end))))
+   (list "Branch deferred rows"
+         (straight-body 0 nil nil
+                        '(:branch
+                          (((:push-data 1) (:push-data 2) (:call-addition)) :end)
+                          (((:push-data 3) (:push-data 4) (:call-addition)) :end))))
+   (list "Deferred join through a closure"
+         (let ((child (straight-body 0 nil nil
+                                     '(:branch (((:call-addition)) :end)
+                                       (((:call-addition)) :end)))))
+           (straight-body 1 `((:make-closure ,child) (:bind 0) (:call :local 0)))))
    (list "Recursive sum"
          (straight-body 1 `((:make-recursive-closure
                              ,(straight-body
@@ -1084,7 +1111,9 @@ the empty row."
                     ("Multi-hop jump" nil (:int :int))
                     ("Branch equal rows" (:bool) (:int))
                     ("Branch mixed rows" (:bool) ((:alternatives :int :atom)))
-                    ("Branch jump arm" (:bool) (:int))))
+                    ("Branch jump arm" (:bool) (:int))
+                    ("Branch deferred rows" (:bool) (:int))
+                    ("Deferred join through a closure" (:bool :int :int) (:int))))
       (destructuring-bind (name input-heads output-heads) case
         (let ((analysis (constrain-body (second (assoc name *body-cases* :test #'string=)))))
           (multiple-value-bind (constraints rows types pending) (solve analysis)
@@ -1107,13 +1136,22 @@ the empty row."
     (check-contradiction
      (straight-body 0 '((:push-data 7)) nil '(:branch (nil :end) (nil :end)))
      "Type contradiction")
-    (let ((body (straight-body 0 nil nil
-                               '(:branch
-                                 (((:push-data 1) (:push-data 2) (:call-addition)) :end)
-                                 (((:push-data 3) (:push-data 4) (:call-addition)) :end)))))
-      (assert (handler-case (progn (solve (constrain-body body)) nil)
-                (solver-limit () t))
-              () "Expected a solver limit for unresolved branch tails.")))
+    (let* ((supply (make-supply))
+           (left (fresh-row supply))
+           (right (fresh-row supply))
+           (output (fresh-row supply))
+           (pending-join (list :join-rows left right output))
+           (ready-join (list :join-rows (row-cons :int :empty)
+                             (row-cons :atom :empty) output))
+           (analysis (make-analysis :supply supply :output output
+                                    :constraints (list pending-join ready-join))))
+      (multiple-value-bind (constraints rows types pending) (solve analysis)
+        (declare (ignore constraints))
+        (assert (equal pending (list pending-join))
+                () "Expected the unresolved join to stay pending.")
+        (assert (equal (normalise-row output rows types)
+                       (row-cons '(:alternatives :int :atom) :empty))
+                () "Expected the ready join to resolve."))))
   nil)
 
 (fn main () (-> () null)

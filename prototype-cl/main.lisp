@@ -35,8 +35,8 @@
     row-cons))
 
 (deftype atomic-type ()
-  "Some atomic type.  Has call effect [ρ → ρ T] for some ρ,T."
-  '(member :bool :int :atom :addition))
+  "Some atomic type."
+  '(member :bool :int :atom :addition :subtraction :eq))
 
 (deftype closure-type ()
   "A closure which has effect [ρ → σ] for some ρ,σ."
@@ -144,7 +144,10 @@ This effect is [ρ → σ] for given rows ρ,σ."
        (:bool "Bool")
        (:int "Int")
        (:atom "Atom")
-       (:addition "Primitive(+)")))
+       (:addition "Primitive(+)")
+       (:subtraction "Primitive(-)")
+       (:eq "Primitive(eq)")
+       ))
     (type-variable
      (format nil "T~D" (second term)))
     (closure-type
@@ -252,15 +255,17 @@ substitute that in the `effect-scheme's input/output rows and constraints."
     (tuple (eql :call) slot-kind (integer 0))
     (tuple (eql :push-data) (or integer string))
     (tuple (eql :call-addition))
+    (tuple (eql :call-subtraction))
+    (tuple (eql :call-eq))
     (tuple (member :make-closure :make-recursive-closure) body)))
 
 (deftype terminator-jump ()
-  "Terminator that jumps to another block (by ID)."
+  "Terminator that jumps to another block."
   `(tuple (eql :jump) (satisfies inst-block-p)))
 
 (deftype terminator-branch ()
-  "Terminator that branches to another block by popping a boolean from the
-stack."
+  "Terminator that branches to another block based on the boolean value popped
+from the stack."
   `(tuple (eql :branch) (satisfies inst-block-p) (satisfies inst-block-p)))
 
 (deftype terminator ()
@@ -286,12 +291,12 @@ and a sequence of `inst-block's."
 
 ;; A body contains a local count, capture sources, and blocks.
 ;; Each block pairs an instruction list with a terminator.
-(fn straight-body (local-count instructions &optional captures)
-    (-> ((integer 0) (list+ instruction) &optional (list+ slot))
+(fn straight-body (local-count instructions &optional captures (terminator :end))
+    (-> ((integer 0) (list+ instruction) &optional (list+ slot) terminator)
         body)
   "Construct a `body' with the given `local-count', a single block of
 `instructions' that terminate in :end, and given `captures'."
-  (list local-count captures (list instructions :end)))
+  (list local-count captures (list instructions terminator)))
 
 (fn push-type (type analysis) (-> (value-type analysis) row-cons)
   "Push the given `type' into the output row of `analysis'."
@@ -321,6 +326,35 @@ and a sequence of `inst-block's."
                (analysis-constraints analysis))
          (setf (analysis-output analysis) ρ)
          U)))))
+
+(fn join-rows (left right)
+    (-> (row row) row)
+  "Join two materialised rows, retaining alternatives at differing heads."
+  (cond
+    ((equal left right) left)
+    ((and (typep left 'row-cons) (typep right 'row-cons))
+     (destructuring-bind (left-tag left-head left-tail) left
+       (declare (ignore left-tag))
+       (destructuring-bind (right-tag right-head right-tail) right
+         (declare (ignore right-tag))
+         (row-cons
+          (if (equal left-head right-head)
+              left-head
+              (cons :alternatives
+                    (labels ((members (type)
+                               (if (typep type 'alternatives-type)
+                                   (mapcan #'members (rest type))
+                                   (list type))))
+                      (remove-duplicates (append (members left-head)
+                                                 (members right-head))
+                                         :test #'equal :from-end t))))
+          (join-rows left-tail right-tail)))))
+    ((and (typep left 'row-variable) (not (row-occurs-p left right)))
+     (error 'solver-limit :format-control "Branch rows have unresolved tails."))
+    ((and (typep right 'row-variable) (not (row-occurs-p right left)))
+     (error 'solver-limit :format-control "Branch rows have unresolved tails."))
+    (t (contradiction "Branch rows have different heights: ~A and ~A"
+                      (term-text left) (term-text right)))))
 
 (fn slot-type (kind index locals captures)
     (-> (slot-kind (integer 0) (list+ value-type) (list+ value-type))
@@ -423,6 +457,8 @@ Manages both recursive and non-recursive closures."
                     (string :atom))
                   analysis))
       (:call-addition (constrain-call :addition analysis))
+      (:call-subtraction (constrain-call :subtraction analysis))
+      (:call-eq (constrain-call :eq analysis))
       ((:make-closure :make-recursive-closure)
        (constrain-closure (first args) (eq op :make-recursive-closure)
                           analysis locals captures)))))
@@ -445,19 +481,43 @@ blocks, constraining their instructions and producing an `analysis'."
                 ;; row.
                 )
                (terminator-jump
-                ;; Constrain the current output row with the initial input row
-                ;; of the continuation being jumped to.
-                (error "JUMP terminator unsupported"))
+                ;; The current output row is the input row for the jumped block.
+                (let ((sub-analysis (constrain-block (second term)
+                                                     (analysis-output analysis))))
+                  (setf (analysis-output analysis) (analysis-output sub-analysis)
+                        (analysis-constraints analysis)
+                        (append (analysis-constraints sub-analysis)
+                                (analysis-constraints analysis))
+                        (analysis-closure-bodies analysis)
+                        (append (analysis-closure-bodies sub-analysis)
+                                (analysis-closure-bodies analysis)))))
                (terminator-branch
-                #|
-                1) Pop a type off the stack and correlate it to a `:type :bool'.
-                2) JOIN the outputs of the two continuations.
-                3) Constrain the current output row with the initial input row
-                of both continuations.
-                4) Merge the current analysis with the analysis of the
-                sub-branches.
-                |#
-                (error "BRANCH terminator unsupported")))
+                (destructuring-bind (tag true false) term
+                  (declare (ignore tag))
+                  ;; Pop a type off the stack and correlate it to :bool (this is
+                  ;; the condition).
+                  (push
+                   (list :type= :bool (pop-type analysis))
+                   (analysis-constraints analysis))
+                  ;; Then separately analyse the two sub-blocks using the
+                  ;; current output as their inputs
+                  (let* ((true-analysis (constrain-block true (analysis-output analysis)))
+                         (false-analysis (constrain-block false (analysis-output analysis)))
+                         (true-output (analysis-output true-analysis))
+                         (false-output (analysis-output false-analysis)))
+                    (setf
+                     ;; Overall output of the analysis is the JOIN of the outputs of the branches.
+                     (analysis-output analysis) (join-rows true-output false-output)
+                     ;; Push all the new constraints into the store.
+                     (analysis-constraints analysis)
+                     (append (analysis-constraints false-analysis)
+                             (analysis-constraints true-analysis)
+                             (analysis-constraints analysis))
+                     ;; Push all new closure body analysis into the store.
+                     (analysis-closure-bodies analysis)
+                     (append (analysis-closure-bodies false-analysis)
+                             (analysis-closure-bodies true-analysis)
+                             (analysis-closure-bodies analysis)))))))
              analysis)))
       (constrain-block entry))))
 
@@ -550,8 +610,8 @@ Reports `contradiction' for any failures during solving."
 
 (fn type-rank (type) (-> (value-type) (integer 0))
   (position (if (consp type) (first type) type)
-            '(:type :bool :int :atom :addition :closure :forall :recursive
-              :alternatives)))
+            '(:type :bool :int :atom :addition :subtraction :eq
+              :closure :forall :recursive :alternatives)))
 
 (fn sorted-keys (table) (-> (hash-table) (list+ (integer 0)))
   (loop :for key :being :the :hash-keys :of table
@@ -650,12 +710,20 @@ item's type (see `normalise-type')."
   "Translate CallEffect(target, before, after), where `target' is a fully resolved
 `value-type', into simpler row constraints for the solver to verify."
   (etypecase target
-    ;; addition :: ∀ ρ . [int int ρ -> int ρ]
-    ((eql :addition)
-     (let* ((rest (fresh-row supply))
-            (result (row-cons :int rest)))
-       (list (list :row= before (row-cons :int result))
-             (list :row= after result))))
+    ;; addition, subtraction :: ∀ ρ . [int int ρ -> int ρ]
+    ((or (eql :addition) (eql :subtraction))
+     (dispatch '(:forall ((:row 0))
+                 (:cons :int (:cons :int (:row 0)))
+                 (:cons :int (:row 0))
+                 nil)
+               before after supply))
+    ;; eq :: ∀ ρ, T, U . [T U ρ → Bool ρ]
+    ((eql :eq)
+     (dispatch '(:forall ((:row 0) (:type 0) (:type 1))
+                 (:cons (:type 0) (:cons (:type 1) (:row 0)))
+                 (:cons :bool (:row 0))
+                 nil)
+               before after supply))
     ;; Any other `atomic-type' can only be presumed to push itself onto the
     ;; stack - hence the `row-cons'.
     (atomic-type
@@ -689,11 +757,13 @@ item's type (see `normalise-type')."
   (dolist (child (analysis-closure-bodies analysis))
     (solve child))
   #|
-  Otherwise we have 3 things to do:
-  - Solve rows
-  - Solve types
-  - Recursively `dispatch' any `call-constraint's where `target' is something
-  other than a `type-variable' (i.e. could be `dispatch'ed on).
+  Otherwise follow this procedure:
+  1) Solve rows
+  2) Solve types
+  3) Recursively `dispatch' any `call-constraint's where `target' is something
+  other than a `type-variable' (i.e. the `CallEffect' can be discharged).
+  4) This produces new constraints which may solve other types and rows
+  previously left unbound, so recur to (1).
   |#
   (loop
     ;; Construct a new `supply' and extract the `constraints' of the analysis.
@@ -747,37 +817,49 @@ item's type (see `normalise-type')."
 ;;; Trace
 
 (fn print-body (body) (-> (body) null)
-  (destructuring-bind (locals slots blocks) body
+  "Print a `body' of code."
+  (destructuring-bind (locals slots entry) body
     (format t "  Body[#locals=~a~@[, slots=~A~]]:~%" locals slots)
     (when slots
       (format t "    Slots: ~A~%" slots))
     (loop
+      :with blocks := (list entry)
       :for block-id :from 0
-      :for block :in blocks
-      :for (insts terminator) := block
-      :do (format t "    Block[~a]:~%" block-id)
+      :for b := (pop blocks)
+      :while b
       :do
-      (loop
-        :for inst-id :from 0
-        :for inst :in insts
-        :do (format t "      [~a]: ~A~%" inst-id inst))
-      :do (format t "      Terminator: ~A~%" terminator))))
+        (destructuring-bind (insts terminator) b
+          (format t "    Block[~a]:~%" block-id)
+          (loop
+            :for inst-id :from 0
+            :for inst :in insts
+            :do (format t "      [~a]: ~A~%" inst-id inst))
+          (format t "      Terminator: ~A~%" terminator)
+          (etypecase terminator
+            ;; No new blocks to discover
+            ((eql :end))
+            (terminator-jump
+             (setf blocks (append blocks (list (second terminator)))))
+            (terminator-branch
+             (setf blocks (append blocks (cdr terminator)))))))))
 
 (fn print-section (heading lines) (-> (string (list+ string)) null)
+  "Print some section with a `heading' and a sequence of `lines'."
   (when lines
     (format t "  ~A:~%~{    ~A~%~}" heading lines)))
 
 (fn print-analysis (name analysis &optional body)
     (-> (string analysis &optional body) null)
+  "Print the complete `analysis' from analysing `body' with `name'."
   (format t "~A:~%" name)
   (when body
     (print-body body))
-  (let ((raw (analysis-constraints analysis)))
+  (let ((old (analysis-constraints analysis)))
     (handler-case
         (multiple-value-bind (constraints rows types pending) (solve analysis)
           (flet ((show-row (row) (term-text (normalise-row row rows types))))
             (format t "  ~A: ~A -- ~A~%"
-                    (if pending "Candidate effect (unproved)" "Effect")
+                    (if pending "Pending Effect" "Effect")
                     (show-row (analysis-input analysis))
                     (show-row (analysis-output analysis)))
             (print-section "Row substitutions"
@@ -790,28 +872,40 @@ item's type (see `normalise-type')."
                                  :unless (equal type (list :type id))
                                    :collect (format nil "T~D = ~A" id (term-text type))))
             (print-section "Derived constraints"
-                           (mapcar #'term-text (ldiff constraints raw)))
+                           (mapcar #'term-text (ldiff constraints old)))
             (print-section "Pending obligations" (mapcar #'term-text pending))))
       (contradiction (failure)
         (format t "  Failure: ~A~%" (contradiction-description failure)))
       (solver-limit (limit)
         (format t "  Solver limit: ~A~%" limit)))
-    (print-section "Raw constraints" (mapcar #'term-text raw)))
+    (print-section "Raw constraints" (mapcar #'term-text old)))
   (terpri))
 
 ;;; Experiments
 
 (fn curry-body () (-> () body)
+  "Construct a `body' for the 1D curry operator."
   (let ((curried (straight-body 0 '((:load :captured 1) (:call :captured 0))
                                 '((:local 0) (:local 1)))))
     (straight-body 2 `((:bind 0) (:bind 1) (:make-closure ,curried)))))
 
 (fn use-curry-with (target) (-> ((list+ instruction)) body)
+  "Construct a `body' with a sequence of instructions `target' that are applied to
+some fixed data `argument', the resulting value of which is then `curry''d.  The
+resulting curry'd expression is then called."
   (straight-body 2
                  (append '((:push-data "argument")) target
                          (list (list :make-closure (curry-body)))
                          '((:bind 0) (:call :local 0)
                            (:bind 1) (:call :local 1)))))
+
+(fn close-entry (body) (-> (body) analysis)
+  "Produce an `analysis' for the given `body' where the input-row is constrained to
+the empty row."
+  (let ((analysis (constrain-body body)))
+    (push (list :row= (analysis-input analysis) :empty)
+          (analysis-constraints analysis))
+    analysis))
 
 (deftype body-case () '(tuple string body))
 
@@ -893,13 +987,55 @@ item's type (see `normalise-type')."
                           (:call :local 0) (:bind 1) (:call :local 1) (:bind 2) (:bind 3)
                           (:push-data "second")
                           (:make-closure ,(straight-body 1 '((:bind 0))))
-                          (:call :local 0) (:bind 4) (:call :local 4))))))
-
-(fn close-entry (body) (-> (body) analysis)
-  (let ((analysis (constrain-body body)))
-    (push (list :row= (analysis-input analysis) :empty)
-          (analysis-constraints analysis))
-    analysis))
+                          (:call :local 0) (:bind 4) (:call :local 4))))
+   (list "Simple jump"
+         (straight-body 1 '((:bind 0))
+                        nil
+                        `(:jump
+                          (((:load :local 0)
+                            (:push-data 1)
+                            (:call-addition))
+                           :end))))
+   (list "Multi-hop jump"
+         (straight-body 0 nil nil
+                        '(:jump (((:push-data 10))
+                                 (:jump (((:push-data 20)) :end))))))
+   (list "Branch equal rows"
+         (straight-body 0 nil nil
+                        '(:branch (((:push-data 10)) :end)
+                          (((:push-data 20)) :end))))
+   (list "Branch mixed rows"
+         (straight-body 0 nil nil
+                        '(:branch (((:push-data 10)) :end)
+                          (((:push-data "atom")) :end))))
+   (list "Branch jump arm"
+         (straight-body 0 nil nil
+                        '(:branch (nil (:jump (((:push-data 10)) :end)))
+                          (((:push-data 20)) :end))))
+   (list "Recursive sum"
+         (straight-body 1 `((:make-recursive-closure
+                             ,(straight-body
+                               2
+                               '((:bind 0)
+                                 (:bind 1)
+                                 (:load :local 1)
+                                 (:push-data 0)
+                                 (:call-eq))
+                               nil
+                               '(:branch
+                                 (((:push-data 0))
+                                  :end)
+                                 (((:load :local 1)
+                                   (:load :local 1)
+                                   (:push-data 1)
+                                   (:call-subtraction)
+                                   (:call :local 0)
+                                   (:call-addition))
+                                  :end))))
+                            (:bind 0)
+                            (:push-data 10)
+                            (:call :local 0)))))
+  "Test case `body's.")
 
 (deftype analysis-case () '(tuple string analysis))
 
@@ -933,9 +1069,55 @@ item's type (see `normalise-type')."
        (list "DUP on exactly empty entry"
              (close-entry (straight-body 1 '((:bind 0) (:load :local 0) (:load :local 0)))))
        (list "Push on exactly empty entry"
-             (close-entry (straight-body 0 '((:push-data 42)))))))))
+             (close-entry (straight-body 0 '((:push-data 42))))))))
+  "Test cases that test the algebra without an attached body.")
+
+(fn check-terminator-cases () (-> () null)
+  (flet ((prefix-row (heads tail)
+           (reduce #'row-cons heads :from-end t :initial-value tail))
+         (check-contradiction (body message)
+           (assert (handler-case (progn (solve (constrain-body body)) nil)
+                     (contradiction (failure)
+                       (search message (contradiction-description failure))))
+                   () "Expected a terminator contradiction containing ~S." message)))
+    (dolist (case '(("Simple jump" (:int) (:int))
+                    ("Multi-hop jump" nil (:int :int))
+                    ("Branch equal rows" (:bool) (:int))
+                    ("Branch mixed rows" (:bool) ((:alternatives :int :atom)))
+                    ("Branch jump arm" (:bool) (:int))))
+      (destructuring-bind (name input-heads output-heads) case
+        (let ((analysis (constrain-body (second (assoc name *body-cases* :test #'string=)))))
+          (multiple-value-bind (constraints rows types pending) (solve analysis)
+            (declare (ignore constraints))
+            (let* ((input (normalise-row (analysis-input analysis) rows types))
+                   (output (normalise-row (analysis-output analysis) rows types))
+                   (tail (loop :with rest := input
+                               :repeat (length input-heads)
+                               :do (setf rest (third rest))
+                               :finally (return rest))))
+              (assert (null pending) () "Unproved terminator effect for ~A." name)
+              (assert (typep tail 'row-variable) () "Expected an open row for ~A." name)
+              (assert (equal input (prefix-row input-heads tail))
+                      () "Unexpected input row for ~A: ~S." name input)
+              (assert (equal output (prefix-row output-heads tail))
+                      () "Unexpected output row for ~A: ~S." name output))))))
+    (check-contradiction
+     (straight-body 0 nil nil '(:branch (((:push-data 10)) :end) (nil :end)))
+     "different heights")
+    (check-contradiction
+     (straight-body 0 '((:push-data 7)) nil '(:branch (nil :end) (nil :end)))
+     "Type contradiction")
+    (let ((body (straight-body 0 nil nil
+                               '(:branch
+                                 (((:push-data 1) (:push-data 2) (:call-addition)) :end)
+                                 (((:push-data 3) (:push-data 4) (:call-addition)) :end)))))
+      (assert (handler-case (progn (solve (constrain-body body)) nil)
+                (solver-limit () t))
+              () "Expected a solver limit for unresolved branch tails.")))
+  nil)
 
 (fn main () (-> () null)
+  (check-terminator-cases)
   (dolist (case *body-cases*)
     (destructuring-bind (name body) case
       (print-analysis name (constrain-body body) body)))

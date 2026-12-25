@@ -2,10 +2,12 @@
 
 set -xe
 
+if [ "$1" != "warnings" ]
+then
+    export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-A warnings"
+fi
 cargo clippy --all-targets
 cargo fmt -- --check
-
-export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-A warnings"
 cargo build
 cargo doc --no-deps --document-private-items
 ./scripts/examples

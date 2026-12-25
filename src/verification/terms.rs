@@ -23,9 +23,9 @@ pub enum ValueType {
     Vector,
     /// Type that is to-be-resolved.
     Var(TypeVar),
-    /// A closure with some CallEffect.
+    /// A closure with some [`Effect`].
     Closure(Box<Effect>),
-    /// A recursive closure with some CallEffect.
+    /// A recursive closure with some [`Effect`].
     RecursiveClosure(Box<Effect>),
 }
 
@@ -38,7 +38,8 @@ pub struct Row {
     pub suffix: Vec<ValueType>,
 }
 
-/// Stack effect that occurs when executing code.
+/// The effect of executing something (a closure, primitive, block, etc),
+/// determined by how it transforms some input [`Row`] to an output [`Row`].
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct Effect {
     /// Required input stack.
@@ -47,11 +48,39 @@ pub struct Effect {
     pub output: Row,
 }
 
+/// Constraint equations on terms within the type system.
+pub enum Constraint {
+    /// Equivalence between two [`Row`]s.
+    RowEq(Row, Row),
+    /// Equivalence between two [`ValueType`]s.
+    TypeEq(ValueType, ValueType),
+    /// Calling the given [`ValueType`] has the given [`Effect`].
+    CallEffect(ValueType, Effect),
+    /// A deferred joining of two rows.
+    Join {
+        /// left [`Row`]
+        left: Row,
+        /// right [`Row`]
+        right: Row,
+        /// result of joining `left` and `right`.
+        result: Row,
+    },
+}
+
 impl Row {
     /// A completely empty stack.
     #[must_use]
     pub const fn empty() -> Self {
         Self::closed(Vec::new())
+    }
+
+    /// Construct a row composed of a single [`ValueType`] in it suffix.
+    #[must_use]
+    pub fn singular(t: ValueType) -> Self {
+        Self {
+            prefix: None,
+            suffix: vec![t],
+        }
     }
 
     /// A stack with no unknown prefix.
@@ -75,6 +104,6 @@ impl Row {
 
 impl Default for Row {
     fn default() -> Self {
-        Row::closed()
+        Self::empty()
     }
 }

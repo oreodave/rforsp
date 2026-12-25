@@ -1,4 +1,4 @@
-//! The stack/type algebra of rForsp's type system.
+//! The terms in the algebra of rForsp's type system.
 //!
 //! This algebra is the instrument that permits verification to construct and
 //! solve constraint equations on instructions, blocks, and bodies.
@@ -13,16 +13,20 @@ define_id!(pub RowVar);
 /// We refer to variants that are not [`ValueType::Var`] as "concrete".
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum ValueType {
-    /// Type that is to-be-resolved.
-    Var(TypeVar),
+    /// Symbols.
+    Sym,
     /// Integers.
     Integer,
     /// Lists.
     List,
     /// Vectors (datum position).
     Vector,
-    /// Some closure with an attached effect when called.
+    /// Type that is to-be-resolved.
+    Var(TypeVar),
+    /// A closure with some CallEffect.
     Closure(Box<Effect>),
+    /// A recursive closure with some CallEffect.
+    RecursiveClosure(Box<Effect>),
 }
 
 /// Representation of a stack argument ordered from bottom to top.
@@ -66,5 +70,11 @@ impl Row {
             prefix: Some(prefix),
             suffix,
         }
+    }
+}
+
+impl Default for Row {
+    fn default() -> Self {
+        Row::closed()
     }
 }

@@ -5,20 +5,14 @@
 //! resolves them back to [`Location`]s and text for diagnostics.
 
 use crate::{
+    define_id,
+    helper::Table,
     source::{Position, Source, SourceError, Span},
     u32_index,
 };
 
-/// ID for a [Source] in the [`SourceTable`]
-///
-/// IDs are handed out in the order sources were added, so they are naturally
-/// ordered.
-#[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Copy, Clone)]
-pub struct SourceId(u32);
-
-/// ID for a [`SyntaxOrigin`] in the [`SourceTable`].
-#[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Copy, Clone)]
-pub struct SyntaxId(u32);
+define_id!(pub SourceId);
+define_id!(pub SyntaxId);
 
 /// Special syntactical structure within a [Source], specified by a [Span].
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
@@ -44,10 +38,10 @@ pub struct Location<'a> {
 #[derive(Debug)]
 pub struct SourceTable {
     /// Collection of [Source]'s managed by this table.
-    sources: Vec<Source>,
+    sources: Table<SourceId, Source>,
     /// Collection of [`SyntaxOrigin`]'s pointing at [Source]'s within this
     /// table.
-    origins: Vec<SyntaxOrigin>,
+    origins: Table<SyntaxId, SyntaxOrigin>,
 }
 
 /// Possible errors that may arise during [Source] construction.
@@ -69,8 +63,8 @@ impl SourceTable {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            sources: Vec::new(),
-            origins: Vec::new(),
+            sources: Table::new(),
+            origins: Table::new(),
         }
     }
 
@@ -83,14 +77,15 @@ impl SourceTable {
         &mut self,
         file_name: &str,
     ) -> Result<SourceId, SourceTableError> {
-        let contents =
+        self.add_source_raw(
+            file_name,
             std::fs::read_to_string(file_name).map_err(|io_err| {
                 SourceTableError::Io {
                     name: file_name.into(),
                     err: io_err,
                 }
-            })?;
-        self.add_source_raw(file_name, contents)
+            })?,
+        )
     }
 
     /// Add a new source given `source_name` and `contents`.
@@ -106,9 +101,7 @@ impl SourceTable {
         contents: String,
     ) -> Result<SourceId, SourceTableError> {
         let source = Source::from_contents(source_name, contents)?;
-        let id = SourceId(u32_index(self.sources.len()));
-        self.sources.push(source);
-        Ok(id)
+        Ok(self.sources.push(source))
     }
 
     /// Get the Source related to the given `id`
@@ -117,9 +110,7 @@ impl SourceTable {
     /// - if `id` is out of bounds of `self.sources`.
     #[must_use]
     pub fn get_source(&self, id: SourceId) -> &Source {
-        let id = id.0 as usize;
-        assert!(id < self.sources.len(), "{id} out of bounds of |sources|");
-        &self.sources[id]
+        self.sources.get(id)
     }
 
     /// Add a new [`SyntaxOrigin`] given the `id` and `span`.
@@ -133,9 +124,7 @@ impl SourceTable {
             source.valid_span(span),
             "{span:?} components out of bounds for {id:?}"
         );
-        let syn_id = SyntaxId(u32_index(self.origins.len()));
-        self.origins.push(SyntaxOrigin { source: id, span });
-        syn_id
+        self.origins.push(SyntaxOrigin { source: id, span })
     }
 
     /// Get the [`SyntaxOrigin`] associated to the given `id`.
@@ -144,9 +133,7 @@ impl SourceTable {
     /// - if `id` is out of bounds of `self.origins`.
     #[must_use]
     pub fn get_origin(&self, id: SyntaxId) -> &SyntaxOrigin {
-        let id = id.0 as usize;
-        assert!(id < self.origins.len(), "{id} out of bounds");
-        &self.origins[id]
+        self.origins.get(id)
     }
 
     /// Get the number of [`SyntaxOrigin`]s.
@@ -343,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "out of bounds")]
+    #[should_panic(expected = "ID outside table")]
     fn get_source_invalid_id() {
         let table = SourceTable::new();
         let bad_id = SourceId(10);
@@ -360,14 +347,14 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "out of bounds")]
+    #[should_panic(expected = "ID outside table")]
     fn add_origin_invalid_source() {
         let mut table = SourceTable::new();
         let _ = table.add_origin(SourceId(1024), Span::new(0, 0));
     }
 
     #[test]
-    #[should_panic(expected = "out of bounds")]
+    #[should_panic(expected = "ID outside table")]
     fn get_origin_invalid_id() {
         let table = SourceTable::new();
         let _ = table.get_origin(SyntaxId(1024));

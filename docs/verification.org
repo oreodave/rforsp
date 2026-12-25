@@ -1,14 +1,14 @@
 #+title: SIR Verification
 #+author: Aryadev Chavali
-#+date: 2026-10-16
+#+date: 2026-12-25
 
 This is the working docket for verification after lowering.  The implemented
 compiler contract is in [[file:compiler.org]].  This document records current
 design direction and questions to exercise during implementation; move durable
 rules to the compiler document only after they survive code and tests.
 * Aim
-Verify the types and stack effects of SIR instructions, blocks, and bodies;
-report useful source-backed errors; and retain inferred facts for evaluation,
+Verify the types and stack effects of SIR instructions, blocks, and bodies.
+Report useful source-backed errors and retain inferred facts for evaluation,
 optimisation, and later backends.  First check SIR structure so inference can
 index it safely.
 
@@ -16,6 +16,30 @@ A successful derivation establishes the properties expressed by the chosen
 type algebra.  It does not establish that a program terminates or produces its
 intended answer.  The initial scope of the algebra and the treatment of valid
 programs outside it remain implementation questions.
+* Prototype reference
+The [[file:../prototype/main.lisp][Common Lisp prototype]] runs the
+[[file:../prototype/corpus.lisp][SIR fixtures and solver assertions]].
+
+#+begin_src sh
+sbcl --script prototype-cl/main.lisp
+#+end_src
+
+The Lisp trace prints the stack top first.  Rust stores the known suffix
+bottom first, with an optional unknown prefix.  Compare effects up to
+consistent variable renaming.  In particular, the same row variable on
+both sides means the caller's remaining stack is preserved.
+
+#+begin_example
+                  Lisp (top first)        Rust (bottom first)
+drop              A R -- R                R A -- R
+dup               A R -- A A R            R A -- R A A
+swap              A B R -- B A R          R B A -- R A B
+rot               A B C R -- C A B R      R C B A -- R B A C
+#+end_example
+
+Use the trace to compare raw equations, substitutions, pending obligations
+and outcomes.  The prototype establishes examples for the Rust port.
+Its solver limits and representations are experimental.
 * Working algebra
 ** Values and stack effects
 - Represent stack effects with typed input and output rows.  A row variable
@@ -55,11 +79,10 @@ not select one executable or inert alternative merely because it makes the
 equations solvable.  Effects at joins must respect the agreed stack discipline:
 ordinary conditional paths need compatible stack results, including height.
 
-A recursive closure with result effect ~I -> O~ gives its raw body a self value
-of type ~Closure(I -> O)~ alongside input ~I~; the raw body must produce ~O~.
-Exercise the actual SIR stack order and capture layout before fixing this rule
-in code.  Decide how polymorphic effects are generalised and instantiated at
-call sites, and make recursive solving terminate or report its limit.
+A recursive closure with effect ~I -> O~ gives its raw body a self value
+of type ~Closure(I -> O)~ on top of input ~I~.  The raw body must produce
+~O~.  The closure mode controls this extra argument.  An ordinary closure
+can also contain a loop through a back edge.
 * Outcomes and diagnostics
 - A contradictory constraint is a type or stack error.  An annotation cannot
   make the contradiction valid.
@@ -81,6 +104,25 @@ effects.  A future dynamic boundary would be a separate language decision,
 with its own guarantees for later phases; it must never make an unproved
 effect look proved.
 * Milestones
+** 0. Finish row unification
+Start in [[file:../src/verification/solver.rs]].  The existing work stack
+pairs known suffix elements from the top down.  Finish the open-prefix
+cases and test them directly before walking SIR.
+
+- Check both orientations of an alias, a chain of aliases, and repeated
+  unification of the same representative.  Match constructed rows with
+  unequal known suffix lengths and check the remaining prefix equation.
+- Keep an unconstrained row open.  It may unify with ~()~ when required.
+  Reject a nonempty row against ~()~.  Use a swap with distinct types to
+  catch a reversed suffix.
+- Reject ~R = Int R~ in Lisp order and its indirect equivalent through
+  an alias.  Check cycles through closure input and output types as well.
+  A failed equation must terminate with a finite error.
+
+The Lisp ~solve-rows~ decomposes constructed rows into head and tail
+equations.  ~solve-types~ finds equality components and checks each for
+conflicting concrete members.  The Rust solver already has a work stack
+for unifying closure effects.  Exercise that path with these cases.
 ** 1. Establish contracts and structural checks
 - Confirm the runtime meaning of ~PushData~, ~Load~, ~Call~, ~Bind~,
   ~MakeClosure~, recursive entry, and terminators against source, tests, and
@@ -111,6 +153,19 @@ the first inference rules.
 This milestone ends with straight-line body effects and focused mismatch and
 underflow diagnostics.  A reusable body may acquire input requirements;
 the entry body is checked against its actual initial stack.
+*** Straight-line checks
+Start with one body from lowering.  A ~Bind~ on an open row introduces
+~R = T S~ in Lisp order, then relates the popped type ~T~ to the local.
+A subsequent ~Load~ pushes that local's type.  Check the four effects
+above, a push followed by a bind, conflicting local assignments and
+~dup~ on an empty entry stack.
+
+A ~Call~ records ~CallEffect(target, before, after)~ with a fresh result
+row.  The Lisp solver waits for the target to resolve, adds the dispatch
+equations and revisits the remaining obligations.  Check addition directly
+and through a loaded primitive, an inert local, a closure that pushes an
+integer and an unknown local.  The last case should expose an obligation.
+The Lisp ~:call-addition~ stands for Rust's primitive call instruction.
 ** 3. Infer block and control-flow effects
 - Compose instruction effects in execution order.  ~End~ constrains a body
   output; ~Jump~ passes its exit state to a successor; ~Branch~ consumes a
@@ -126,6 +181,20 @@ the entry body is checked against its actual initial stack.
 
 This milestone ends with an inferred effect for non-recursive multi-block
 bodies and facts at block entries and exits.
+*** Graph checks
+The Lisp prototype uses module-wide body IDs and body-local block IDs,
+with entry index zero in both tables.  It generates constraints once per
+reachable block, joins forward inputs at shared continuations, and checks
+back edges against the loop header's entry row.  Only reachable ~End~
+blocks supply return rows.  A loop without an exit supplies no evidence
+for a concrete result.
+
+Check the shared continuation that receives an integer or an atom and
+pushes one more integer.  Its Lisp effect is
+~Bool R -- Int Alternatives(Int Atom) R~.  Also check a loop that adds a
+stack item on every back edge and an unreachable block with invalid
+arithmetic.  The former has a recursive row and the latter contributes
+no effect constraints.
 ** 4. Infer body and closure effects
 - Connect each body's entry and reachable exits to one body effect.  Relate
   ordinary closure values to their bodies, and captures to enclosing slots.
@@ -140,7 +209,65 @@ bodies and facts at block entries and exits.
 
 This milestone ends with explicit solved effects or a specific, honest
 failure result for each analysed body.
+*** Captures and reusable effects
+Use ~[$fn $arg [^arg fn]] $curry~.  The inner body loads the captured
+argument ~T~ before calling the captured ~fn~.  Its Lisp effect is
+~R -- S~ with obligation ~CallEffect(fn, T R, S)~.  An inert target of
+type ~U~ gives ~S = U T R~.  A closure may consume the argument or change
+the rest of the stack.  Check an inert integer, a closure that pushes an
+integer and one that consumes the argument.  With an atom as argument
+the first two leave ~Int Atom R~ and the third leaves ~R~.  Repeat with a
+single bound ~curry~ at different target types and forward a capture
+through two returned closures.
+
+A ~forall~ carries type and row variables, input and output rows, and a
+conjunction of constraints.  Generalisation collects free variables
+allocated while analysing the body.  Earlier variables from its environment
+and variables bound by nested schemes keep their identity.  Instantiation
+uses one substitution across the effect and its constraints.  Constraints
+on the captured ~fn~ of the returned closure enter the solver when that
+closure is called.  The solver also checks closure definitions for
+contradictions it can establish independently of their call sites.
+Runaway instantiation, as in applying a closure to itself, reports a solver
+limit after 64 nested call obligations.  Independent calls start at depth
+zero.
+
+The Lisp prototype eliminates closure-local equalities before collecting
+free variables.  Keep requirements on captures and rewrite free occurrences
+inside nested schemes while respecting their quantifiers.  Check a
+contradiction in an unused closure as well as failures at call sites.
+*** Mixed calls and recursion
+A call on alternatives must satisfy every member's effect.  The direct
+Lisp fixture combines an inert integer and a closure that pushes one,
+giving ~R -- Int R~.  Replacing the closure with one that consumes an
+integer produces a recursive-row contradiction.
+
+Compare two tail-sum workers with open inputs.  The recursive closure
+receives hidden ~self~ and calls it.  The ordinary closure jumps to block
+zero and receives just the two arguments.  Both infer ~Int Int R -- Int R~
+in Lisp order.  A direct self-call with no return path leaves the output
+unconstrained.  Reuse the recursive effect while solving its equation.
+
+- ~Recursive sum~ now solves ~JoinRows((Int R, Int S) ~= Int S)~.  When
+  ordinary solving stalls, strip the common heads from all three rows.
+  Here the second arm feeds back into ~S~ and the first supplies the
+  input tail ~R~.  Infer ~S = R~ and recheck the original join.  Two
+  unrelated open tails stay pending.  The caller infers ~R -- Int R~
+  even when it binds and reloads the result or adds another integer.
+- ~Curried vector range~ now infers ~R -- Vector R~.  Its first recursive
+  parameter is a call target.  ~Accepts~ records the factory at entry and
+  the vector on the recursive call, while the rest of the input row still
+  unifies normally.  The solver joins the known incoming types and checks
+  both call effects on ~acc~.  The same worker accepts an explicit mixed
+  contract.  Both paths reject a factory that pushes an integer.  This
+  experiment covers the first parameter only and leaves unknown incoming
+  types pending.  Use the same pair of tests when porting the rule to Rust.
 ** 5. Expose and integrate verification results
+First expose a verifier callable on lowered SIR with distinct outcomes for
+a solved effect, contradiction, pending obligations and a solver limit.
+Add the driver gate once unsupported instructions and required obligations
+have explicit diagnostics.
+
 - Return diagnostics and reusable type/effect facts keyed to SIR sites.  Use
   body and block IDs plus an instruction position or dedicated instruction ID
   only when consumers show which identity is needed.  Keep this data separate
@@ -158,18 +285,57 @@ If introduced, a postfix value ascription can constrain a raw closure before
 relates those sites, so neither annotation needs to be copied onto the other.
 Recognition of ~rec~ and ~if~ must see through ascriptions while preserving
 their equations.  Decide the syntax and SIR side-map anchors during that work.
-* Cases that should drive decisions
-- ~[$x]~ has an open-stack drop effect.  An empty result row ~()~ has its
-  exact-stack meaning only when the input is closed too.
-- =examples/bigrange-vec.rfp= must preserve the mixed ~acc~ call described
-  above.  A later proven-inert-call optimisation must preserve its semantics.
-- Branches with incompatible stack heights expose the chosen conditional
-  discipline; branches with different value kinds expose the join model.
-- Recursive and higher-order examples exercise effect instantiation and
-  solver termination.  If a working program has no effect in the chosen
-  algebra, classify it as an expressiveness limit rather than missing data.
-- Tests should distinguish contradictions, insufficient information,
-  unexpressible effects, solver limits, and malformed SIR.
+* Known inference limit for correlated closures and arguments
+Evaluate this form in ~RFST-PROTOTYPE~ after loading the prototype.  The
+chooser consumes a ~Bool~ and leaves a closure over its matching argument.
+The caller binds the closure to slot 1 and calls it.  Both arms can run, and
+either call leaves an ~Int~ over the original stack tail.
+
+#+begin_src lisp
+(let ((module (vector
+               (straight-body 2 '((:make-closure 1) (:bind 0) (:call :local 0)
+                                  (:bind 1) (:call :local 1)))
+               (blocks-body 0 nil
+                            '(nil (:branch 1 2))
+                            '(((:push-data 7) (:make-closure 2)) :end)
+                            '(((:push-data 0) (:push-data 0) (:call-eq)
+                               (:make-closure 3)) :end))
+               (straight-body 0 '((:push-data 1) (:call-addition)))
+               (blocks-body 0 nil
+                            '(nil (:branch 1 2))
+                            '(((:push-data 1)) :end)
+                            '(((:push-data 2)) :end)))))
+  (print-analysis "Correlated argument and closure" (constrain-body module) module))
+#+end_src
+
+The relevant raw caller constraints use the prototype's top-first order.
+~T0~ is the chooser's scheme, and ~T4~ is the value popped by the second
+~Bind~.  Neither the type in slot 1 nor the remaining argument row has to be
+known when these constraints are generated.
+
+#+begin_example
+CallEffect(T0, R0, R14)
+R14 = T4 R15
+T1 = T4
+CallEffect(T1, R15, R16)
+#+end_example
+
+Instantiating the chooser brings in its ~JoinRows~ obligation.  Once ~eq~
+resolves, the two arms leave ~C-int Int R~ and ~C-bool Bool R~.  The join
+produces ~Alternatives(C-int C-bool) Alternatives(Int Bool) R~.  The last
+call checks both closures against the same argument row, so the solver
+reports ~Type contradiction: Alternatives(Int Bool) = Bool~.
+
+Keep this as a known rejection.  Explicit sums and destructuring could
+keep the pair together until the caller selects an arm.  Carrying correlated
+rows and locals through ordinary instructions is a separate experiment.
+* Working rules
+- Keep examples small enough to write their equations by hand.  Use source
+  origins to explain failed constraints.  Check instruction order and capture
+  layout against lowered SIR and use the C interpreter for semantic questions.
+- Run the Lisp corpus when comparing inference results and ~./scripts/verify~
+  for the complete Rust check.  Record durable rules in [[file:compiler.org]]
+  once code and tests establish them.
 * Questions to settle during implementation
 - What value alternatives are needed to verify mixed dispatch without
   exponential growth?  Which conditions are cheap enough to resolve during

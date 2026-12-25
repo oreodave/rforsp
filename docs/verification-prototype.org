@@ -16,8 +16,8 @@ cases.  The verifier walks ~Bind~, ~Load~, ~PushData~, ~Call~, and
 solves type aliases and finite row equalities, then discharges calls whose
 target kind is known.  Unknown calls remain explicit obligations.  Captures
 share type variables with their outer sources.  The Lisp implementation
-instantiates reusable closure schemes.  ~Branch~ and ~Jump~ are unsupported.
-There is no SIR parser or populated fixture directory.
+instantiates reusable closure schemes and analyses ~Branch~ and ~Jump~
+terminators by block ID.  There is no SIR parser or populated fixture directory.
 
 Run the prototype from the repository root with:
 #+begin_src sh
@@ -178,15 +178,112 @@ closure's effect.  A body that binds self and pushes an integer solves to
 recursive effect without freshening.  It produces an unconstrained ~R -> S~
 effect and diverges at runtime; the equation proves no terminating path.
 These cases do not establish a general recursive solver or termination.
-** 12. Add control flow after straight-line calls work
-Begin with a branch whose two arms have the same row, then one with
-incompatible heights.  Add a shared continuation and a join of different
-value kinds.  The join must retain the alternatives needed to check a later
-~Call~.  Next add a backward jump and decide how to reach a fixed point or
-report a limit.  Check that a local bound in only one arm is unavailable after
-the join.  Then try the range in =examples/bigrange-list.rfp=, including its
-use of ~curry~.  Use =examples/combinators.rfp= later to locate effects that
-finite rows cannot express.
+** DONE 12. Add control flow after straight-line calls work
+The Lisp prototype uses a vector of bodies, each with a vector of blocks.
+Body IDs are module-wide and block IDs are local to each body.  Both entry
+indices are zero.  The traversal generates constraints once per reachable
+block, joins incoming rows at shared continuations, and equates a back edge
+with the loop header's input.  Only reachable ~End~ blocks contribute to the
+output.  ~Recursive tail sum~ calls self and ~Loop tail sum~ jumps to block
+zero in an ordinary closure.  Both workers infer ~Int Int R -- Int R~.
+*** Correlated closure and argument
+Evaluate this form in ~RFST-PROTOTYPE~ after loading the prototype.  The
+chooser consumes a ~Bool~ and leaves a closure over its matching argument.
+The caller binds the closure to slot 1 and calls it.  Both arms can run, and
+either call leaves an ~Int~ over the original stack tail.
+
+#+begin_src lisp
+(let ((module (vector
+               (straight-body 2 '((:make-closure 1) (:bind 0) (:call :local 0)
+                                  (:bind 1) (:call :local 1)))
+               (blocks-body 0 nil
+                            '(nil (:branch 1 2))
+                            '(((:push-data 7) (:make-closure 2)) :end)
+                            '(((:push-data 0) (:push-data 0) (:call-eq)
+                               (:make-closure 3)) :end))
+               (straight-body 0 '((:push-data 1) (:call-addition)))
+               (blocks-body 0 nil
+                            '(nil (:branch 1 2))
+                            '(((:push-data 1)) :end)
+                            '(((:push-data 2)) :end)))))
+  (print-analysis "Correlated argument and closure" (constrain-body module) module))
+#+end_src
+
+The relevant raw caller constraints, in top-first order, are grouped below.
+~T0~ is the chooser's scheme, and ~T4~ is the value popped by the second
+~Bind~.  Neither the type in slot 1 nor the remaining argument row has to be
+known when these constraints are generated.
+
+#+begin_example
+CallEffect(T0, R0, R14)
+R14 = T4 R15
+T1 = T4
+CallEffect(T1, R15, R16)
+#+end_example
+
+Instantiating the chooser brings in its ~JoinRows~ obligation.  Once ~eq~
+resolves, the two arms leave ~C-int Int R~ and ~C-bool Bool R~.  The join
+produces ~Alternatives(C-int C-bool) Alternatives(Int Bool) R~.  The last
+call checks both closures against the same argument row, so the solver
+reports ~Type contradiction: Alternatives(Int Bool) = Bool~.
+
+The arm pairs could instead remain as two symbolic cases until a constraint
+uses them.  After ~Bind~, each case must tie its stack row to its own type
+for slot 1.  That would let ~Call~ check the two matching pairs as their types
+resolve.
+* Return to Rust
+The Lisp prototype has enough examples to start the Rust verifier.  Use the
+corpus as a reference for effects and failure kinds.  Compare rows up to
+renaming, keeping the same variable wherever a tail is shared.  Lisp prints
+the top of the stack on the left.  Rust stores the known suffix bottom first.
+For example, Lisp ~Int R~ corresponds to a Rust row with prefix ~R~ and
+suffix ~[Integer]~.
+** First Rust milestone
+- Start in [[file:../src/verification/solver.rs]].  Check row unification
+  directly for an open tail, an exact empty row, conflicting heights, and
+  direct and indirect cycles.  Include a cycle through a closure effect.
+  A failed equation must give a finite error.  Check a swap with two
+  distinct types to catch a reversed suffix.
+- Walk one real SIR body from lowering.  Start with ~Bind~, ~Load~ and
+  ~PushData~.  Check drop, dup and swap on an open stack and check underflow
+  on a closed entry.  Retain the instruction origin for each constraint.
+- Add primitive contracts and ~CallEffect~.  Loading a primitive pushes
+  its value.  Calling it applies its contract.  Test direct addition and
+  addition through a bound primitive, then an inert local and an unknown
+  target.  Keep an unresolved call visible as an obligation.
+- Use the existing Rust body and block IDs.  Check references and definite
+  initialization before relying on a slot.  Test a shared continuation,
+  incompatible branch heights and a stack-growing back edge.  Verify the
+  ordinary closure loop and the recursive self-call as separate fixtures.
+- Add captures and scheme instantiation.  Check that two uses of ~curry~
+  can vary independently while each returned closure retains its captures.
+  Compare the two tail-sum workers on an open input.  Both should consume
+  two integers and return one over the same tail.
+
+The first useful integration point is a verifier callable on lowered SIR
+that reports a solved effect, contradiction, pending obligations or a solver
+limit.  Keep the driver gate separate until unsupported instructions and
+unproved obligations have explicit diagnostics.  See [[file:verification.org]]
+for the wider implementation docket.
+** Inference cases to carry forward
+- ~Recursive sum~ now solves ~JoinRows((Int R, Int S) ~= Int S)~.  When
+  ordinary solving stalls, strip the common heads from all three rows.
+  Here the second arm feeds back into ~S~ and the first supplies the
+  input tail ~R~.  Infer ~S = R~ and recheck the original join.  Two
+  unrelated open tails stay pending.  The caller infers ~R -- Int R~
+  even when it binds and reloads the result or adds another integer.
+- ~Curried vector range~ now infers ~R -- Vector R~.  Its first recursive
+  parameter is a call target.  ~Accepts~ records the factory at entry and
+  the vector on the recursive call, while the rest of the input row still
+  unifies normally.  The solver joins the known incoming types and checks
+  both call effects on ~acc~.  The same worker accepts an explicit mixed
+  contract.  Both paths reject a factory that pushes an integer.  This
+  experiment covers the first parameter only and leaves unknown incoming
+  types pending.
+- Keep the correlated closure and argument example as a known rejection.
+  Revisit it with explicit sums and destructuring.  General row alternatives,
+  indirect recursive joins and user annotation syntax can wait for concrete
+  Rust examples.
 * Working rules for every step
 - Keep each example small enough to write its expected equations by hand.
   Record the raw equations, substitutions, pending obligations, solved effect,

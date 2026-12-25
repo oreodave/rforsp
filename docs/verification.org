@@ -17,14 +17,11 @@ type algebra.  It does not establish that a program terminates or produces its
 intended answer.  The initial scope of the algebra and the treatment of valid
 programs outside it remain implementation questions.
 * Prototype reference
-The [[file:../prototype-cl/main.lisp][Common Lisp prototype]] runs the
-[[file:../prototype-cl/corpus.lisp][SIR fixtures and solver assertions]].
-The optional [[file:../prototype-hs/][Haskell baseline]] predates closure
-schemes.  Run either from the repository root.
+The [[file:../prototype/main.lisp][Common Lisp prototype]] runs the
+[[file:../prototype/corpus.lisp][SIR fixtures and solver assertions]].
 
 #+begin_src sh
 sbcl --script prototype-cl/main.lisp
-runghc --ghc-arg=-package=containers -iprototype-hs prototype-hs/Main.hs
 #+end_src
 
 The Lisp trace prints the stack top first.  Rust stores the known suffix

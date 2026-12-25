@@ -27,9 +27,13 @@
     row-variable
     row-cons))
 
+(deftype primitive ()
+  "Some primitive available in rForsp."
+  '(member :addition :subtraction :eq :vmake :vpush))
+
 (deftype atomic-type ()
   "Some atomic type."
-  '(member :bool :int :atom :vector :addition :subtraction :eq :vmake :vpush))
+  '(or primitive (member :bool :int :atom :vector)))
 
 (deftype closure-type ()
   "A closure which has effect [ρ → σ] for some ρ,σ."
@@ -93,8 +97,12 @@ This effect is [ρ → σ] for given rows ρ,σ."
   "Constraint joining two branch output rows into a result row."
   '(tuple (eql :join-rows) row row row))
 
+(deftype argument-constraint ()
+  "The first parameter of a recursive closure must accept the actual value."
+  '(tuple (eql :accepts) value-type value-type))
+
 (deftype obligation ()
-  '(or call-constraint join-constraint))
+  '(or call-constraint join-constraint argument-constraint))
 
 (deftype constraint ()
   "Generalised types of constraints."
@@ -212,6 +220,8 @@ This effect is [ρ → σ] for given rows ρ,σ."
              (term-text (third term))))
     (call-constraint
      (term-group-text "CallEffect" (mapcar #'term-text (cdr term)) ","))
+    (argument-constraint
+     (term-group-text "Accepts" (mapcar #'term-text (cdr term)) ","))
     (join-constraint
      (term-group-text "JoinRows"
                       (list

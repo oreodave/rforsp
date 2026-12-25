@@ -31,6 +31,22 @@
 
 (fn row-occurs-p (variable row)
     (-> (row-variable row) boolean)
+  "Check if the given `row-variable' is a component of `row'."
+  (or (equal variable row)
+      (and (typep row 'row-cons) (row-occurs-p variable (third row)))))
+
+(fn join-types (left right) (-> (value-type value-type) value-type)
+  "Join alternatives in first occurrence order."
+  (labels ((members (type)
+             (if (typep type 'alternatives-type)
+                 (mapcan #'members (rest type))
+                 (list type))))
+    (if (equal left right)
+        left
+        (cons :alternatives
+              (remove-duplicates (append (members left) (members right))
+                                 :test #'equal :from-end t)))))
+
 (fn join-rows (left right)
     (-> (row row) (or null row))
   "Join two rows, retaining alternatives at differing heads.
@@ -42,26 +58,11 @@ Return nil when the available rows do not determine their relative heights."
              ((right-tag right-head right-tail) right)
              (tail (join-rows left-tail right-tail)))
        (when tail
-         (let ((head (if (equal left-head right-head)
-                         left-head
-                         (labels ((members (type)
-                                    ;; Recursively unravel type into all
-                                    ;; possible alternatives.
-                                    (if (typep type 'alternatives-type)
-                                        (mapcan #'members (rest type))
-                                        (list type))))
-                           (cons :alternatives
-                                 (-<<
-                                  (mapcan #'members (list left-head right-head))
-                                  (remove-duplicates :test #'equal :from-end t)))))))
-           (row-cons head tail)))))
+         (row-cons (join-types left-head right-head) tail))))
     ((and (typep left 'row-variable) (not (row-occurs-p left right))) nil)
     ((and (typep right 'row-variable) (not (row-occurs-p right left))) nil)
     (t (contradiction "Branch rows have different heights: ~A and ~A"
                       (term-text left) (term-text right)))))
-  "Check if the given `row-variable' is a component of `row'."
-  (or (equal variable row)
-      (and (typep row 'row-cons) (row-occurs-p variable (third row)))))
 
 (fn solve-rows (constraints)
     (-> ((list+ constraint)) (values (list+ constraint) hash-table))
@@ -213,8 +214,111 @@ item's type (see `normalise-type')."
                 row))))
     (normalise-heads (resolve-row row b-rows))))
 
-(fn dispatch (target before after supply)
-    (-> (value-type row row supply) (list+ constraint))
+(fn resolved-row-mentions-p (row variable rows types)
+    (-> (row row-variable hash-table hash-table) boolean)
+  "Check for a free occurrence of VARIABLE through solved substitutions."
+  (let ((visited (make-hash-table :test #'equal)))
+    (labels ((visit (term scope)
+               (when (consp term)
+                 (case (first term)
+                   ((:type :row)
+                    (unless (member term scope :test #'equal)
+                      (or (equal term variable)
+                          (let ((key (cons term scope)))
+                            (unless (gethash key visited)
+                              (setf (gethash key visited) t)
+                              (let* ((table (if (eq (first term) :row) rows types))
+                                     (binding (gethash (second term) table)))
+                                (and binding (visit binding scope))))))))
+                   (:forall
+                    (destructuring-bind (tag variables input output constraints) term
+                      (declare (ignore tag))
+                      (let ((inner (reduce (lambda (bound binder)
+                                             (adjoin binder bound :test #'equal))
+                                           variables :initial-value scope)))
+                        (or (visit input inner)
+                            (visit output inner)
+                            (some (lambda (constraint) (visit constraint inner))
+                                  constraints)))))
+                   (otherwise
+                    (some (lambda (part) (visit part scope)) (rest term)))))))
+      (visit row nil))))
+
+(fn recursive-join-seed (obligations rows types input)
+    (-> ((list+ obligation) hash-table hash-table row) (or null row-constraint))
+  "Find a least candidate for a result that only feeds back into its own joins."
+  ;; Pending calls can still impose row equalities.
+  (when (some (lambda (obligation) (not (typep obligation 'join-constraint))) obligations)
+    (return-from recursive-join-seed nil))
+  (let ((anchor (normalise-row input rows types)))
+    (loop :while (typep anchor 'row-cons) :do (setf anchor (third anchor)))
+    (labels ((peel (obligation)
+               (let ((original (mapcar ($<< (normalise-row rows types))
+                                       (rest obligation))))
+                 (destructuring-bind (left right result) original
+                   (loop :while (and (typep left 'row-cons)
+                                     (typep right 'row-cons)
+                                     (typep result 'row-cons)
+                                     (equal (second left) (second right))
+                                     (equal (second right) (second result)))
+                         :do (setf left (third left)
+                                   right (third right)
+                                   result (third result)))
+                   (list result left right original))))
+             (mentions-p (row variable)
+               (resolved-row-mentions-p row variable rows types))
+             (candidate (variable joins)
+               (let ((combined nil))
+                 (dolist (join joins combined)
+                   (destructuring-bind (result left right original) join
+                     (if (equal result variable)
+                         (let ((lower (cond ((equal left result) right)
+                                            ((equal right result) left)))
+                               (original-lower (if (equal left result)
+                                                   (second original)
+                                                   (first original))))
+                           ;; Only a peeled input tail can seed a bare variable.
+                           (unless (and lower
+                                        (or (not (typep lower 'row-variable))
+                                            (and (typep (third original) 'row-cons)
+                                                 (equal lower anchor)))
+                                        (not (mentions-p original-lower variable)))
+                             (return-from candidate nil))
+                           (setf combined (if combined (join-rows combined lower) lower))
+                           (unless combined (return-from candidate nil)))
+                         (when (some (lambda (row) (mentions-p row variable)) original)
+                           (return-from candidate nil))))))))
+      (let ((joins (mapcar #'peel obligations)))
+        (dolist (result (remove-duplicates (mapcar #'first joins) :test #'equal))
+          (when (typep result 'row-variable)
+            (let ((row (candidate result joins)))
+              (when row (return (list :row= result row))))))))))
+
+(fn recursive-argument-work (obligations types)
+    (-> ((list+ obligation) hash-table) list)
+  "Check incoming values together before choosing a recursive parameter type."
+  (let ((arguments (remove-if-not (lambda (item) (typep item 'argument-constraint))
+                                  obligations)))
+    (dolist (argument arguments)
+      (let* ((formal (normalise-type (second argument) types))
+             (group (remove-if-not (lambda (item)
+                                     (equal formal (normalise-type (second item) types)))
+                                   arguments))
+             (actuals (remove-duplicates
+                       (mapcar (lambda (item) (normalise-type (third item) types)) group)
+                       :test #'equal :from-end t)))
+        (unless (some (lambda (actual) (typep actual 'type-variable)) actuals)
+          (if (typep formal 'type-variable)
+              (return (list group (list :type= formal (reduce #'join-types actuals))))
+              (progn
+                (dolist (actual actuals)
+                  (unless (equal (join-types formal actual) formal)
+                    (contradiction "Recursive argument ~A is outside ~A"
+                                   (term-text actual) (term-text formal))))
+                (return (list group nil)))))))))
+
+(fn dispatch (target before after supply rows types obligations)
+    (-> (value-type row row supply hash-table hash-table (list+ obligation)) (list+ constraint))
   "Translate CallEffect(target, before, after), where `target' is a fully resolved
 `value-type', into simpler row constraints for the solver to verify."
   (etypecase target
@@ -224,26 +328,26 @@ item's type (see `normalise-type')."
                  (:cons :int (:cons :int (:row 0)))
                  (:cons :int (:row 0))
                  nil)
-               before after supply))
+               before after supply rows types obligations))
     ;; eq :: ∀ ρ, T, U . [T U ρ → Bool ρ]
     ((eql :eq)
      (dispatch '(:forall ((:row 0) (:type 0) (:type 1))
                  (:cons (:type 0) (:cons (:type 1) (:row 0)))
                  (:cons :bool (:row 0))
                  nil)
-               before after supply))
+               before after supply rows types obligations))
     ((eql :vmake)
      (dispatch '(:forall ((:row 0))
                  (:cons :int (:row 0))
                  (:cons :vector (:row 0))
                  nil)
-               before after supply))
+               before after supply rows types obligations))
     ((eql :vpush)
      (dispatch '(:forall ((:row 0) (:type 0))
                  (:cons (:type 0) (:cons :vector (:row 0)))
                  (:cons :vector (:row 0))
                  nil)
-               before after supply))
+               before after supply rows types obligations))
     ;; Any other `atomic-type' can only be presumed to push itself onto the
     ;; stack - hence the `row-cons'.
     (atomic-type
@@ -256,8 +360,22 @@ item's type (see `normalise-type')."
      (list (list :row= before (second target))
            (list :row= after (third target))))
     (recursive-closure-type
-     (list (list :row= before (third target))
-           (list :row= after (fourth target))))
+     (let* ((input (resolve-row (third target) rows))
+            (head (when (typep input 'row-cons)
+                    (normalise-type (second input) types))))
+       ;; Only a parameter used as a call target needs mixed dispatch.
+       (if (or (typep head 'alternatives-type)
+               (and (typep head 'type-variable)
+                    (some (lambda (item)
+                            (and (typep item 'call-constraint)
+                                 (equal head (normalise-type (second item) types))))
+                          obligations)))
+           (let ((actual (fresh-type supply)))
+             (list (list :row= before (row-cons actual (third input)))
+                   (list :accepts (second input) actual)
+                   (list :row= after (fourth target))))
+           (list (list :row= before input)
+                 (list :row= after (fourth target))))))
     ;; Instantiate the effect-scheme to get fresh row variables and constraints,
     ;; then relate the instantiated effect to the call effect.
     (effect-scheme
@@ -267,7 +385,7 @@ item's type (see `normalise-type')."
     ;; Collect all constraints related to dispatching on the alternate types.
     (alternatives-type
      (loop :for option :in (rest target)
-           :append (dispatch option before after supply)))))
+           :append (dispatch option before after supply rows types obligations)))))
 
 (fn solve (analysis)
     (-> (analysis) (values (list+ constraint) hash-table hash-table
@@ -302,13 +420,20 @@ item's type (see `normalise-type')."
                    (unless ready
                      (loop :for obligation :in obligations
                            :when (typep obligation 'join-constraint) :do
-                             (dlet* (((left right result) (mapcar ($<< (normalise-row rows types)) (rest obligation)))
-                                     (joined (join-rows left right)))
-                               (cond
-                                 (joined (return (list obligation joined)))
-                                 ((typep result 'type-variable) nil)))))
-    :unless (or ready join-work)
-      ;; If we can't find obligations of either type, we're done.
+                             (destructuring-bind (left right result)
+                                 (mapcar ($<< (normalise-row rows types)) (rest obligation))
+                               ;; A result arm already covers the other if joining adds nothing.
+                               (let ((joined (if (and (equal right result)
+                                                      (equal (join-rows right left) result))
+                                                 result
+                                                 (join-rows left right))))
+                                 (when joined (return (list obligation joined)))))))
+    :for argument-work := (unless (or ready join-work)
+                            (recursive-argument-work obligations types))
+    :for recursive-seed := (unless (or ready join-work argument-work)
+                             (recursive-join-seed obligations rows types (analysis-input analysis)))
+    ;; Infer a recursive row bound only after ordinary work stalls.
+    :unless (or ready join-work argument-work recursive-seed)
       :return (values derived rows types obligations)
     :if ready :do
       ;; Normalise the target type and attempt to `dispatch' on it, producing
@@ -318,7 +443,7 @@ item's type (see `normalise-type')."
               ;; Get the new constraints from dispatching on the target.
               (new (remove-if
                     ($<< (member derived :test #'constraint=))
-                    (dispatch (normalise-type target types) before after supply)))
+                    (dispatch (normalise-type target types) before after supply rows types obligations)))
               ;; Find the constraints within `new' which are `call-constraint's.
               (calls (remove-if-not ($<< (typep 'call-constraint)) new))
               (new-obligations (remove-if-not ($<< (typep 'obligation)) new)))
@@ -334,8 +459,14 @@ item's type (see `normalise-type')."
               obligations (append new-obligations
                                   (remove ready obligations :test #'constraint=))))
     :else :do
-      ;; Add the row constraint between the join and the initial obligation, and
-      ;; remove the obligation.
-      (destructuring-bind (ready-join joined) join-work
-        (setf constraints (cons (list :row= (fourth ready-join) joined) derived)
-              obligations (remove ready-join obligations :test #'constraint=)))))
+      (cond
+        (argument-work
+         (destructuring-bind (group equation) argument-work
+           (setf constraints (if equation (cons equation derived) derived)
+                 obligations (remove-if (lambda (item) (member item group :test #'equal))
+                                        obligations))))
+        (recursive-seed (setf constraints (cons recursive-seed derived)))
+        (t
+          (destructuring-bind (ready-join joined) join-work
+            (setf constraints (cons (list :row= (fourth ready-join) joined) derived)
+                  obligations (remove ready-join obligations :test #'constraint=)))))))

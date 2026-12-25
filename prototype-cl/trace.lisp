@@ -26,48 +26,32 @@
                (t term))))
     (visit term nil)))
 
-(fn print-body (body) (-> (body) null)
-  "Print a `body' of code."
-  (loop
-    :with bodies := (list body)
-    :with latest-body-id := 0
-    :for body-id :from 0
-    :for body := (pop bodies)
-    :while body
-    :do
-    (destructuring-bind (locals slots entry) body
-      (format t "  Body[~a]:~%" body-id)
-      (format t "    #locals=~a~@[, slots=~A~]~%" locals slots)
-      (loop
-        :with blocks := (list entry)
-        :with latest-block-id := 0
-        :for block-id :from 0
-        :for b := (pop blocks)
-        :while b
-        :do
-        (destructuring-bind (insts terminator) b
-          (format t "    Block[~a]:~%" block-id)
-          (loop
-            :for inst-id :from 0
-            :for (opcode . args) :in insts
-            :do (format t "      [~a]: " inst-id)
-            :if (member opcode '(:make-closure :make-recursive-closure)) :do
-              (setf bodies (append bodies (list (first args))))
-              (format t "(~a Body[~a])" opcode (incf latest-body-id))
-            :else :do
-              (format t "~a" (cons opcode args))
-            :do (fresh-line))
-          (format t "      Terminator: ")
-          (etypecase terminator
-            ;; No new blocks to discover
-            ((eql :end) (format t "END~%"))
-            (terminator-jump
-             (format t "JUMP(Block[~a])~%" (incf latest-block-id))
-             (setf blocks (append blocks (list (second terminator)))))
-            (terminator-branch
-             (format t "Branch(Block[~a], Block[~a])~%"
-                     (incf latest-block-id) (incf latest-block-id))
-             (setf blocks (append blocks (cdr terminator))))))))))
+(fn print-module (module) (-> (sir-module) null)
+  "Print the stored body and block IDs, including back edges."
+  (loop :for body :across module
+        :for body-id :from 0 :do
+          (destructuring-bind (locals slots blocks) body
+            (format t "  Body[~a]:~%" body-id)
+            (format t "    #locals=~a~@[, slots=~A~]~%" locals slots)
+            (loop :for block :across blocks
+                  :for block-id :from 0 :do
+                    (destructuring-bind (instructions terminator) block
+                      (format t "    Block[~a]:~%" block-id)
+                      (loop :for (opcode . args) :in instructions
+                            :for inst-id :from 0 :do
+                              (format t "      [~a]: " inst-id)
+                              (if (member opcode '(:make-closure :make-recursive-closure))
+                                  (format t "(~a Body[~a])~%" opcode (first args))
+                                  (format t "~a~%" (cons opcode args))))
+                      (format t "      Terminator: ")
+                      (etypecase terminator
+                        ((eql :end) (format t "END~%"))
+                        (terminator-jump
+                         (format t "JUMP(Block[~a])~%" (second terminator)))
+                        (terminator-branch
+                         (format t "Branch(Block[~a], Block[~a])~%"
+                                 (second terminator) (third terminator))))))))
+  nil)
 
 (fn print-section (heading lines) (-> (string (list+ string)) null)
   "Print some section with a `heading' and a sequence of `lines'."
@@ -91,12 +75,12 @@
     (print-section "Pending obligations" pending)
     (print-section "Closure types" (nreverse definitions))))
 
-(fn print-analysis (name analysis &optional body)
-    (-> (string analysis &optional body) null)
-  "Print the complete `analysis' from analysing `body' with `name'."
+(fn print-analysis (name analysis &optional module)
+    (-> (string analysis &optional sir-module) null)
+  "Print the analysis and optional SIR module."
   (format t "~A:~%" name)
-  (when body
-    (print-body body))
+  (when module
+    (print-module module))
   (let ((old (analysis-constraints analysis)))
     (handler-case
         (multiple-value-bind (constraints rows types pending) (solve analysis)

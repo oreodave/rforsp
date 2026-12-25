@@ -85,7 +85,7 @@ macro_rules! define_id {
 /// let _body = bodies.get(DatumId::from_index(0));
 /// ```
 #[derive(Debug)]
-pub struct Table<I, T> {
+pub struct Table<I: Id, T> {
     /// Entries in allocation order.
     entries: Vec<T>,
     /// Associate the table with its ID type without storing IDs.
@@ -165,7 +165,7 @@ impl<I: Id, T> Default for Table<I, T> {
 
 /// Allocate dense IDs without storing an entry for each ID.
 #[derive(Debug)]
-pub struct IdCounter<I> {
+pub struct IdCounter<I: Id> {
     /// Number of IDs allocated so far.
     next: usize,
     /// Associate the counter with its ID type without storing IDs.

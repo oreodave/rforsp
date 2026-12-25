@@ -10,57 +10,46 @@
   "Capture slots of a `body'."
   `(tuple slot-kind (integer 0)))
 
+(deftype body-id () '(integer 0))
+(deftype block-id () '(integer 0))
+
 (deftype instruction ()
-  "Types of instructions within `inst-block'."
-  `(or
+  "Types of instructions within an instruction block."
+  '(or
     (tuple (eql :bind) (integer 0))
     (tuple (eql :load) slot-kind (integer 0))
     (tuple (eql :call) slot-kind (integer 0))
     (tuple (eql :push-data) (or boolean integer string))
+    (tuple (eql :load-primitive) primitive)
     (tuple (eql :call-addition))
     (tuple (eql :call-subtraction))
     (tuple (eql :call-eq))
     (tuple (member :call-vmake :call-vpush))
-    (tuple (member :make-closure :make-recursive-closure) body)))
+    (tuple (member :make-closure :make-recursive-closure) body-id)))
 
-(deftype terminator-jump ()
-  "Terminator that jumps to another block."
-  `(tuple (eql :jump) (satisfies inst-block-p)))
-
-(deftype terminator-branch ()
-  "Terminator that branches to another block based on the boolean value popped
-from the stack."
-  `(tuple (eql :branch) (satisfies inst-block-p) (satisfies inst-block-p)))
-
-(deftype terminator ()
-  "Types of terminators for `inst-block'."
-  `(or (eql :end)
-       terminator-jump
-       terminator-branch))
-
-(deftype inst-block ()
-  "A collection of `instruction's with a `terminator'."
-  `(tuple (list+ instruction) terminator))
-
-(fn inst-block-p (obj) (-> (t) boolean)
-  (typep obj 'inst-block))
+(deftype terminator-jump () '(tuple (eql :jump) block-id))
+(deftype terminator-branch () '(tuple (eql :branch) block-id block-id))
+(deftype terminator () '(or (eql :end) terminator-jump terminator-branch))
+(deftype inst-block () '(tuple (list+ instruction) terminator))
 
 (deftype body ()
-  "A body of SIR code, composed of a number of local variables, capture `slot's,
-and a sequence of `inst-block's."
-  `(tuple
-    (integer 0)
-    (list+ slot)
-    inst-block))
+  "Local count, capture sources and a block table with entry at index zero."
+  '(tuple (integer 0) (list+ slot) simple-vector))
 
-;; A body contains a local count, capture sources, and blocks.
-;; Each block pairs an instruction list with a terminator.
-(fn straight-body (local-count instructions &optional captures (terminator :end))
-    (-> ((integer 0) (list+ instruction) &optional (list+ slot) terminator)
-        body)
-  "Construct a `body' with the given `local-count', a single block of
-`instructions' that terminate in :end, and given `captures'."
-  (list local-count captures (list instructions terminator)))
+(deftype sir-module ()
+  "A body table with the entry body at index zero."
+  'simple-vector)
+
+(fn blocks-body (local-count captures &rest blocks)
+    (-> ((integer 0) (list+ slot) &rest inst-block) body)
+  "Build a body whose block IDs are the positions in BLOCKS."
+  (assert blocks () "A body needs an entry block.")
+  (list local-count captures (coerce blocks 'simple-vector)))
+
+(fn straight-body (local-count instructions &optional captures)
+    (-> ((integer 0) (list+ instruction) &optional (list+ slot)) body)
+  "Build a single-block body."
+  (blocks-body local-count captures (list instructions :end)))
 
 (fn push-type (type analysis) (-> (value-type analysis) row-cons)
   "Push the given `type' into the output row of `analysis'."
@@ -112,8 +101,9 @@ Set the output row of `analysis' to σ i.e. `target' has been called."
           (analysis-constraints analysis))
     (setf (analysis-output analysis) after)))
 
-(fn constrain-closure (body recursive-p analysis locals captures)
-    (-> (body boolean analysis (list+ value-type) (list+ value-type)) row-cons)
+(fn constrain-closure (module body-id recursive-p analysis locals captures ancestors)
+    (-> (sir-module body-id boolean analysis (list+ value-type) (list+ value-type)
+         (list+ body-id)) row-cons)
   "Constrain the construction of a closure with given `body'.
 
 Three steps:
@@ -131,9 +121,9 @@ Manages both recursive and non-recursive closures."
             (lambda (source)
               (destructuring-bind (kind index) source
                 (slot-type kind index locals captures)))
-            (second body)))
+            (second (aref module body-id))))
          (boundary (copy-supply supply))
-         (child (constrain-body body supply child-captures)))
+         (child (constrain-body module body-id supply child-captures ancestors)))
     (cond
       (self
        ;; Ensure all the constraints and closure bodies analysed are supplied
@@ -160,10 +150,8 @@ Manages both recursive and non-recursive closures."
        ;; Push the generalised effect
        (push-type (generalise-effect child boundary) analysis)))))
 
-;; (constrain-instruction '(:push-data nil) (make-analysis) nil nil)
-
-(fn constrain-instruction (instruction analysis locals captures)
-    (-> (instruction analysis (list+ value-type) (list+ value-type))
+(fn constrain-instruction (instruction analysis locals captures module ancestors)
+    (-> (instruction analysis (list+ value-type) (list+ value-type) sir-module (list+ body-id))
         t)
   "Constrain the given `instruction'."
   (destructuring-bind (op &rest args) instruction
@@ -195,71 +183,76 @@ Manages both recursive and non-recursive closures."
                     (string :atom)
                     (boolean :bool))
                   analysis))
+      (:load-primitive (push-type (first args) analysis))
       (:call-addition (constrain-call :addition analysis))
       (:call-subtraction (constrain-call :subtraction analysis))
       (:call-eq (constrain-call :eq analysis))
       (:call-vmake (constrain-call :vmake analysis))
       (:call-vpush (constrain-call :vpush analysis))
       ((:make-closure :make-recursive-closure)
-       (constrain-closure (first args) (eq op :make-recursive-closure)
-                          analysis locals captures)))))
+       (constrain-closure module (first args) (eq op :make-recursive-closure)
+                          analysis locals captures ancestors)))))
 
-(fn constrain-body (body &optional (supply (make-supply)) captures)
-    (-> (body &optional supply (list+ value-type)) analysis)
-  "Constrain the given `body' by traversing through and analysing its accessible
-blocks, constraining their instructions and producing an `analysis'."
-  (dlet* (((local-count capture-sources entry) body)
-          (locals (loop :repeat local-count :collect (fresh-type supply))))
-    (labels
-        ((constrain-block (b &optional (input (fresh-row supply)))
-           (dlet* (((insts term) b)
-                   (analysis (make-analysis :supply supply :input input :output input)))
-             (dolist (inst insts)
-               (constrain-instruction inst analysis locals captures))
-             (etypecase term
-               ((eql :end)
-                ;; Constrain body's overall output row by the current output
-                ;; row.
-                )
-               (terminator-jump
-                ;; The current output row is the input row for the jumped block.
-                (let ((sub-analysis (constrain-block (second term)
-                                                     (analysis-output analysis))))
-                  (setf (analysis-output analysis) (analysis-output sub-analysis)
-                        (analysis-constraints analysis)
-                        (append (analysis-constraints sub-analysis)
+(fn join-incoming-rows (rows analysis)
+    (-> ((list+ row) analysis) row)
+  "Join the incoming rows in traversal order."
+  (reduce (lambda (left right)
+            (let ((result (fresh-row (analysis-supply analysis))))
+              (push (list :join-rows left right result) (analysis-constraints analysis))
+              result))
+          rows))
+
+(fn constrain-body (module &optional (body-id 0) (supply (make-supply)) captures ancestors)
+    (-> (sir-module &optional body-id supply (list+ value-type) (list+ body-id)) analysis)
+  "Generate constraints once per reachable block of BODY-ID."
+  (when (member body-id ancestors)
+    (error "Cyclic closure construction at body ~D." body-id))
+  (destructuring-bind (local-count capture-sources blocks) (aref module body-id)
+    (assert (= (length captures) (length capture-sources)))
+    (let* ((locals (loop :repeat local-count :collect (fresh-type supply)))
+           (entry (fresh-row supply))
+           (analysis (make-analysis :supply supply :input entry))
+           (inputs (make-array (length blocks) :initial-element nil))
+           (incoming (make-array (length blocks) :initial-element nil))
+           (active (make-array (length blocks) :initial-element nil))
+           (ancestors (cons body-id ancestors))
+           (work (list (list 0 entry)))
+           (exits nil))
+      ;; A nil row marks the end of a depth-first visit.
+      (loop :while work
+            :for (id row) := (pop work)
+            :do (cond
+                  ((null row) (setf (aref active id) nil))
+                  ((aref active id)
+                   ;; A back edge must preserve the loop header's invariant.
+                   (push (list :row= (aref inputs id) row) (analysis-constraints analysis)))
+                  (t
+                   (push row (aref incoming id))
+                   (unless (aref inputs id)
+                     (setf (aref active id) t
+                           (aref inputs id) (if (zerop id) entry (fresh-row supply))
+                           (analysis-output analysis) (aref inputs id))
+                     (push (list id nil) work)
+                     (destructuring-bind (instructions terminator) (aref blocks id)
+                       (dolist (instruction instructions)
+                         (constrain-instruction instruction analysis locals captures module ancestors))
+                       (etypecase terminator
+                         ((eql :end) (push (analysis-output analysis) exits))
+                         (terminator-jump
+                          (push (list (second terminator) (analysis-output analysis)) work))
+                         (terminator-branch
+                          (push (list :type= :bool (pop-type analysis))
                                 (analysis-constraints analysis))
-                        (analysis-closure-bodies analysis)
-                        (append (analysis-closure-bodies sub-analysis)
-                                (analysis-closure-bodies analysis)))))
-               (terminator-branch
-                (destructuring-bind (tag true false) term
-                  (declare (ignore tag))
-                  ;; Pop a type off the stack and correlate it to :bool (this is
-                  ;; the condition).
-                  (push
-                   (list :type= :bool (pop-type analysis))
-                   (analysis-constraints analysis))
-                  ;; Then separately analyse the two sub-blocks using the
-                  ;; current output as their inputs
-                  (let* ((true-analysis (constrain-block true (analysis-output analysis)))
-                         (false-analysis (constrain-block false (analysis-output analysis)))
-                         (true-output (analysis-output true-analysis))
-                         (false-output (analysis-output false-analysis))
-                         (result (fresh-row supply)))
-                    (setf
-                     ;; Overall output of the analysis is the JOIN of the outputs of the branches.
-                     (analysis-output analysis) result
-                     ;; Push all the new constraints into the store.
-                     (analysis-constraints analysis)
-                     (append (analysis-constraints false-analysis)
-                             (analysis-constraints true-analysis)
-                             (list (list :join-rows true-output false-output result))
-                             (analysis-constraints analysis))
-                     ;; Push all new closure body analysis into the store.
-                     (analysis-closure-bodies analysis)
-                     (append (analysis-closure-bodies false-analysis)
-                             (analysis-closure-bodies true-analysis)
-                             (analysis-closure-bodies analysis)))))))
-             analysis)))
-      (constrain-block entry))))
+                          (push (list (third terminator) (analysis-output analysis)) work)
+                          (push (list (second terminator) (analysis-output analysis)) work))))))))
+      ;; A shared continuation can receive more rows after its first visit.
+      (loop :for id :from 1 :below (length blocks)
+            :for rows := (aref incoming id)
+            :when rows :do
+              (push (list :row= (aref inputs id)
+                          (join-incoming-rows (reverse rows) analysis))
+                    (analysis-constraints analysis)))
+      (setf (analysis-output analysis)
+            (if exits (join-incoming-rows (nreverse exits) analysis)
+                (fresh-row supply)))
+      analysis)))

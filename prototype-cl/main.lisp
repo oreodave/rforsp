@@ -17,9 +17,9 @@
 
 (fn main () (-> () null)
   (check-terminator-cases)
-  (dolist (case *body-cases*)
-    (destructuring-bind (name body) case
-      (print-analysis name (constrain-body body) body)))
+  (dolist (case *module-cases*)
+    (destructuring-bind (name module) case
+      (print-analysis name (constrain-body module) module)))
   (dolist (case *direct-cases*)
     (destructuring-bind (name analysis) case
       (print-analysis name analysis))))

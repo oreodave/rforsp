@@ -229,10 +229,9 @@ impl<'diags, 'forms> Lowerer<'diags, 'forms> {
         exit: TerminatorKind,
     ) -> Recognition<'forms> {
         let is_prim_call = |index, sym| {
-            forms.get(index).is_some_and(|form: &HirForm| {
-                matches!(form.kind, HirKind::Call(item) if item == sym)
-                    && self.env.is_primordial(sym)
-            })
+            forms.get(index).is_some_and(
+                |form: &HirForm| matches!(form.kind, HirKind::Call(item) if item == sym),
+            ) && self.env.is_primordial(sym)
         };
 
         if is_prim_call(1, SYM_REC) {

@@ -5,9 +5,10 @@
 
 use crate::{
     helper::IdCounter,
-    verification::terms::{Row, RowVar, TypeVar, ValueType},
+    verification::terms::{Row, RowVar, TypeVar},
 };
 
+/// A generator for type and row variables.
 #[derive(Debug, Default)]
 pub struct Supply {
     /// Generator for new type variables.
@@ -37,8 +38,11 @@ impl Supply {
 /// System of constraint equations.
 #[derive(Debug, Default)]
 pub struct Solver {
+    /// Supply for new type/row variables.
     supply: Supply,
+    /// Current input row.
     input: Row,
+    /// Current output row.
     output: Row,
     // constraints: ?
     // closure bodies: ?

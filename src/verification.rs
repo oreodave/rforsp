@@ -9,5 +9,8 @@
 //! Algebra, abbreviated to rFST), then solving them to produce a sequence of
 //! facts about the program.
 
-mod solver;
-mod terms;
+/// Type verifier.
+mod types {
+    mod solver;
+    mod terms;
+}

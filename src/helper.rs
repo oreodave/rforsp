@@ -156,6 +156,7 @@ impl<I: Id, T> Table<I, T> {
             .map(|(index, entry)| (I::from_index(index), entry))
     }
 
+    /// Iterate over just the entries.
     pub fn entries(
         &self,
     ) -> impl ExactSizeIterator<Item = &T> + DoubleEndedIterator {

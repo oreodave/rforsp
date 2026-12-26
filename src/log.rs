@@ -275,14 +275,14 @@ fn render_blocks(
                     Instruction::Load(target) => {
                         let mut x = String::new();
                         write!(x, "Load(")?;
-                        log_target(&mut x, ctx, target)?;
+                        log_target(&mut x, ctx, *target)?;
                         write!(x, ")")?;
                         x
                     }
                     Instruction::Call(target) => {
                         let mut x = String::new();
                         write!(x, "Call(")?;
-                        log_target(&mut x, ctx, target)?;
+                        log_target(&mut x, ctx, *target)?;
                         write!(x, ")")?;
                         x
                     }
@@ -340,15 +340,15 @@ fn render_blocks(
 fn log_target(
     log_out: &mut impl std::fmt::Write,
     ctx: &Compilation,
-    target: &Target,
+    target: Target,
 ) -> std::fmt::Result {
     match target {
         Target::Primitive(id) => {
-            let name = ctx.interner.resolve(ctx.primitives.get(*id).sym);
+            let name = ctx.interner.resolve(ctx.primitives.get(id).sym);
             write!(log_out, "Primitive({name})")
         }
         Target::Variable(id) => {
-            let name = ctx.interner.resolve(ctx.variables.get(*id).sym);
+            let name = ctx.interner.resolve(ctx.variables.get(id).sym);
             write!(log_out, "RuntimeVariable({name})")
         }
         target @ (Target::Local(_) | Target::Captured(_)) => {

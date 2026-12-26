@@ -1,9 +1,9 @@
 //! Lexical scopes and environments.
 //!
 //! This helper provides binding information for
-//! [`Body`][crate::lowering::sir::Body]s as well as construction helpers for
+//! [`Body`][crate::sir::Body]s as well as construction helpers for
 //! capturing bindings across several nested
-//! [`Body`][crate::lowering::sir::Body]s.
+//! [`Body`][crate::sir::Body]s.
 
 use std::collections::HashMap;
 
@@ -14,11 +14,11 @@ use crate::{
 };
 
 /// A Scope is a mapping between [`SymId`] and [`LocalId`] within the
-/// [`Body`][crate::lowering::sir::Body] being processed.
+/// [`Body`][crate::sir::Body] being processed.
 type Scope = HashMap<SymId, LocalId>;
 
 /// A frame within the [`Environment`].  This correlates to a single
-/// [`Body`][crate::lowering::sir::Body] being processed.
+/// [`Body`][crate::sir::Body] being processed.
 struct Frame {
     /// [`BodyId`] that this frame is attached to.
     body: BodyId,

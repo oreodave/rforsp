@@ -1,7 +1,7 @@
 //! Lowering
 //!
 //! This phase walks parsed [`HirForm`][crate::parser::HirForm]s and produces an
-//! equivalent [`sir::Module`].
+//! equivalent [`Module`][crate::sir::Module].
 
 mod env;
 

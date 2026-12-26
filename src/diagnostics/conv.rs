@@ -8,6 +8,7 @@
 
 use std::fmt;
 use std::fmt::Write as _;
+use std::panic::Location;
 
 use crate::{
     diagnostics::{Aborted, Class, Diagnostic, Phase, Site},
@@ -15,7 +16,7 @@ use crate::{
     lowering::{LoweringError, LoweringErrorKind},
     parser::{ParseError, ParseErrorKind},
     source::{SourceError, SourceTableError},
-    verification::structural::error::StructuralError,
+    verification::structural::error::{StructuralError, StructuralErrorKind},
 };
 
 impl From<SourceError> for Diagnostic {
@@ -122,91 +123,50 @@ impl From<LoweringError> for Diagnostic {
     }
 }
 
-impl StructuralError {
-    /// Convert a structural failure, retaining its syntax origin when valid.
-    #[track_caller]
-    pub fn diagnostic(
-        self,
-        sources: &crate::source::SourceTable,
-    ) -> Diagnostic {
-        let (origin, message) = match self {
-            Self::Body { origin, body } => {
-                (origin, format!("SIR references missing body {body:?}"))
+impl From<StructuralError> for Diagnostic {
+    fn from(e: StructuralError) -> Self {
+        let message = match e.kind {
+            StructuralErrorKind::Body { body } => {
+                format!("SIR references missing body {body:?}")
             }
-            Self::Block {
-                origin,
-                body,
-                block,
-            } => (
-                origin,
-                format!("SIR body {body:?} references missing block {block:?}"),
-            ),
-            Self::Datum { origin, datum } => (
-                Some(origin),
-                format!("SIR references missing datum {datum:?}"),
-            ),
-            Self::Local {
-                origin,
-                body,
-                local,
-            } => (
-                Some(origin),
-                format!("SIR body {body:?} references missing local {local:?}"),
-            ),
-            Self::Capture {
-                origin,
-                body,
-                capture,
-            } => (
-                Some(origin),
+            StructuralErrorKind::Block { body, block } => {
+                format!("SIR body {body:?} references missing block {block:?}")
+            }
+            StructuralErrorKind::Datum { datum } => {
+                format!("SIR references missing datum {datum:?}")
+            }
+            StructuralErrorKind::Local { body, local } => {
+                format!("SIR body {body:?} references missing local {local:?}")
+            }
+            StructuralErrorKind::Capture { body, capture } => {
                 format!(
                     "SIR body {body:?} references missing capture {capture:?}"
-                ),
-            ),
-            Self::Primitive { origin, primitive } => (
-                Some(origin),
-                format!("SIR references missing primitive {primitive:?}"),
-            ),
-            Self::RuntimeVariable { origin, variable } => (
-                Some(origin),
-                format!("SIR references missing runtime variable {variable:?}"),
-            ),
-            Self::OriginCount {
-                origin,
+                )
+            }
+            StructuralErrorKind::Primitive { primitive } => {
+                format!("SIR references missing primitive {primitive:?}")
+            }
+            StructuralErrorKind::RuntimeVariable { variable } => {
+                format!("SIR references missing runtime variable {variable:?}")
+            }
+            StructuralErrorKind::OriginCount {
                 body,
                 block,
                 instructions,
                 origins,
-            } => (
-                origin,
-                format!(
-                    "SIR body {body:?} block {block:?} has {instructions} instructions but {origins} origins"
-                ),
+            } => format!(
+                "SIR body {body:?} block {block:?} has {instructions} instructions but {origins} origins"
             ),
-            Self::InvalidOrigin {
+            StructuralErrorKind::InvalidOrigin {
                 origin,
                 body,
                 block,
-            } => {
-                return ice(
-                    Class::ICEStructural,
-                    Site::None,
-                    format!(
-                        "SIR body {body:?} block {block:?} references invalid syntax origin {origin:?}"
-                    ),
-                );
-            }
+            } => format!(
+                "SIR body {body:?} block {block:?} references invalid syntax origin {origin:?}"
+            ),
         };
-
-        let valid_origin =
-            origin.filter(|id| id.index() < sources.origin_count());
-        let site = valid_origin.map_or(Site::None, Site::Syntax);
-        let message = if origin.is_some() && valid_origin.is_none() {
-            format!("{message} (invalid syntax origin)")
-        } else {
-            message
-        };
-        ice(Class::ICEStructural, site, message)
+        let site = e.origin.map_or(Site::None, Site::Syntax);
+        ice_at(Class::ICEStructural, site, message, e.detected_at)
     }
 }
 
@@ -229,14 +189,21 @@ impl fmt::Display for Aborted {
 #[must_use]
 #[track_caller]
 pub fn ice(class: Class, site: Site, message: impl Into<String>) -> Diagnostic {
+    ice_at(class, site, message.into(), Location::caller())
+}
+
+/// Format a compiler bug with its recorded detection location.
+fn ice_at(
+    class: Class,
+    site: Site,
+    mut message: String,
+    location: &Location<'_>,
+) -> Diagnostic {
     assert_eq!(
         class.phase(),
         Phase::ICE,
         "only a compiler bug carries a detection site"
     );
-
-    let mut message: String = message.into();
-    let location = std::panic::Location::caller();
     let _ = write!(message, ", detected at {location}");
     Diagnostic::new(class, site, message)
 }
@@ -404,101 +371,61 @@ mod tests {
             .add_source_raw("t", "x".into())
             .expect("valid source");
         let origin = sources.add_origin(source, Span::new(0, 1));
-        let errors = [
-            StructuralError::Body {
-                origin: Some(origin),
+        let kinds = [
+            StructuralErrorKind::Body {
                 body: BodyId::from_index(4),
             },
-            StructuralError::Block {
-                origin: Some(origin),
+            StructuralErrorKind::Block {
                 body: BodyId::from_index(2),
                 block: BlockId::from_index(3),
             },
-            StructuralError::Datum {
-                origin,
+            StructuralErrorKind::Datum {
                 datum: DatumId::from_index(5),
             },
-            StructuralError::Local {
-                origin,
+            StructuralErrorKind::Local {
                 body: BodyId::from_index(2),
                 local: LocalId::from_index(6),
             },
-            StructuralError::Capture {
-                origin,
+            StructuralErrorKind::Capture {
                 body: BodyId::from_index(2),
                 capture: CaptureId::from_index(7),
             },
-            StructuralError::Primitive {
-                origin,
+            StructuralErrorKind::Primitive {
                 primitive: PrimitiveId::from_index(8),
             },
-            StructuralError::RuntimeVariable {
-                origin,
+            StructuralErrorKind::RuntimeVariable {
                 variable: RuntimeVariableId::from_index(9),
             },
         ];
-        for error in errors {
-            let diagnostic = error.diagnostic(&sources);
+        for kind in kinds {
+            let diagnostic =
+                Diagnostic::from(StructuralError::new(kind, Some(origin)));
             assert_eq!(diagnostic.class, Class::ICEStructural);
-            assert_eq!(diagnostic.class.phase(), Phase::ICE);
-            assert_eq!(
-                diagnostic.class.severity(),
-                crate::diagnostics::Severity::Bug
-            );
             assert_eq!(diagnostic.site, Site::Syntax(origin));
-            assert!(diagnostic.message.contains("detected at"));
         }
-    }
-
-    #[test]
-    fn structural_conversion_keeps_valid_origin_and_falls_back_for_invalid() {
-        let mut sources = SourceTable::new();
-        let source = sources
-            .add_source_raw("t", "x".into())
-            .expect("valid source");
-        let origin = sources.add_origin(source, Span::new(0, 1));
-        let diagnostic = StructuralError::Datum {
-            origin,
-            datum: DatumId::from_index(5),
-        }
-        .diagnostic(&sources);
-        assert_eq!(diagnostic.class, Class::ICEStructural);
-        assert_eq!(diagnostic.site, Site::Syntax(origin));
-
-        let invalid = crate::source::SyntaxId::from_index(99);
-        let diagnostic = StructuralError::Datum {
-            origin: invalid,
-            datum: DatumId::from_index(5),
-        }
-        .diagnostic(&sources);
-        assert_eq!(diagnostic.site, Site::None);
-        assert!(diagnostic.message.contains("invalid syntax origin"));
     }
 
     #[test]
     fn invalid_origin_error_has_no_source_site() {
-        let sources = SourceTable::new();
-        let diagnostic = StructuralError::InvalidOrigin {
+        let kind = StructuralErrorKind::InvalidOrigin {
             origin: crate::source::SyntaxId::from_index(99),
             body: BodyId::from_index(2),
-            block: crate::sir::BlockId::from_index(3),
-        }
-        .diagnostic(&sources);
+            block: BlockId::from_index(3),
+        };
+        let diagnostic = Diagnostic::from(StructuralError::new(kind, None));
         assert_eq!(diagnostic.site, Site::None);
         assert!(diagnostic.message.contains("invalid syntax origin"));
     }
 
     #[test]
     fn structural_conversion_reports_origin_count_with_block_context() {
-        let sources = SourceTable::new();
-        let diagnostic = StructuralError::OriginCount {
-            origin: None,
+        let kind = StructuralErrorKind::OriginCount {
             body: BodyId::from_index(2),
-            block: crate::sir::BlockId::from_index(3),
+            block: BlockId::from_index(3),
             instructions: 4,
             origins: 2,
-        }
-        .diagnostic(&sources);
+        };
+        let diagnostic = Diagnostic::from(StructuralError::new(kind, None));
         assert_eq!(diagnostic.site, Site::None);
         assert!(diagnostic.message.contains("BodyId(2)"));
         assert!(diagnostic.message.contains("BlockId(3)"));
@@ -507,32 +434,19 @@ mod tests {
 
     #[test]
     fn structural_conversion_preserves_detection_site() {
-        let sources = SourceTable::new();
-        let error = StructuralError::Body {
-            origin: None,
+        let kind = StructuralErrorKind::Body {
             body: BodyId::from_index(4),
         };
         let expected_line = line!() + 1;
-        let diagnostic = error.diagnostic(&sources);
+        let error = StructuralError::new(kind, None);
+        let diagnostic = Diagnostic::from(error);
         assert!(
             diagnostic
                 .message
                 .contains(&format!("{}:{expected_line}:", file!())),
-            "conversion should report its caller; got {:?}",
+            "conversion should report where the error was constructed; got {:?}",
             diagnostic.message
         );
-    }
-
-    #[test]
-    fn structural_conversion_without_origin_uses_none() {
-        let sources = SourceTable::new();
-        let diagnostic = StructuralError::Body {
-            origin: None,
-            body: BodyId::from_index(4),
-        }
-        .diagnostic(&sources);
-        assert_eq!(diagnostic.class, Class::ICEStructural);
-        assert_eq!(diagnostic.site, Site::None);
     }
 
     #[test]

@@ -5,21 +5,44 @@ use crate::{
     sir::{BlockId, BodyId, CaptureId, DatumId, LocalId},
     source::SyntaxId,
 };
+use std::panic::Location;
 
-/// A malformed reference found in SIR.
+/// A structural failure and the locations relevant to reporting it.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum StructuralError {
+pub struct StructuralError {
+    /// Validated syntax origin, when one is available.
+    pub origin: Option<SyntaxId>,
+    /// Structural failure.
+    pub kind: StructuralErrorKind,
+    /// Location in the compiler where the checker detected the error.
+    pub detected_at: &'static Location<'static>,
+}
+
+impl StructuralError {
+    /// Record a failure at the caller. Any supplied origin must already be valid.
+    #[track_caller]
+    pub const fn new(
+        kind: StructuralErrorKind,
+        origin: Option<SyntaxId>,
+    ) -> Self {
+        Self {
+            origin,
+            kind,
+            detected_at: Location::caller(),
+        }
+    }
+}
+
+/// A structural defect found in SIR.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum StructuralErrorKind {
     /// A work item references a missing body.
     Body {
-        /// Origin that led to this work item, if any.
-        origin: Option<SyntaxId>,
         /// Referenced body.
         body: BodyId,
     },
     /// A work item references a missing block in a body.
     Block {
-        /// Origin that led to this work item, if any.
-        origin: Option<SyntaxId>,
         /// Referenced body.
         body: BodyId,
         /// Referenced block.
@@ -27,15 +50,11 @@ pub enum StructuralError {
     },
     /// An instruction references a missing datum.
     Datum {
-        /// Origin of the instruction.
-        origin: SyntaxId,
         /// Referenced datum.
         datum: DatumId,
     },
     /// An instruction references a missing local in a body.
     Local {
-        /// Origin of the instruction.
-        origin: SyntaxId,
         /// Referenced body.
         body: BodyId,
         /// Referenced local.
@@ -43,8 +62,6 @@ pub enum StructuralError {
     },
     /// An instruction references a missing capture in a body.
     Capture {
-        /// Origin of the instruction.
-        origin: SyntaxId,
         /// Referenced body.
         body: BodyId,
         /// Referenced capture.
@@ -52,22 +69,16 @@ pub enum StructuralError {
     },
     /// An instruction references a missing primitive.
     Primitive {
-        /// Origin of the instruction.
-        origin: SyntaxId,
         /// Referenced primitive.
         primitive: PrimitiveId,
     },
     /// An instruction references a missing runtime variable.
     RuntimeVariable {
-        /// Origin of the instruction.
-        origin: SyntaxId,
         /// Referenced variable.
         variable: RuntimeVariableId,
     },
     /// A block has a different number of instructions and origins.
     OriginCount {
-        /// Origin that led to this work item, if any.
-        origin: Option<SyntaxId>,
         /// Referenced body.
         body: BodyId,
         /// Referenced block.
@@ -79,7 +90,7 @@ pub enum StructuralError {
     },
     /// An SIR origin references no entry in the source table.
     InvalidOrigin {
-        /// Origin of the instruction.
+        /// Invalid syntax ID, used only as diagnostic context.
         origin: SyntaxId,
         /// Referenced body.
         body: BodyId,

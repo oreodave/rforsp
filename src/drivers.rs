@@ -8,8 +8,9 @@ use crate::{
     diagnostics::{Aborted, Class, Diagnostics, Phase, Site, conv::ice},
     lexer::{Token, tokenise},
     log::{Log, log_hir, log_sir, log_tokens},
-    lowering::{lower, sir::Module},
+    lowering::lower,
     parser::{HirForm, parse},
+    sir::Module,
     source::SourceId,
 };
 
@@ -248,8 +249,8 @@ fn lower_forms(
 mod tests {
     use crate::{
         diagnostics::Diagnostic,
-        lowering::sir::{BlockId, Instruction, Target},
         parser::HirKind,
+        sir::{BlockId, Instruction, Target},
         source::Span,
     };
 

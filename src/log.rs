@@ -220,7 +220,7 @@ pub fn log_sir(
             log_out,
             "    body[{body_id:?}, #locals[{}], captures[{:?}]] {{",
             body.locals.len(),
-            body.captures().collect::<Vec<_>>()
+            body.captures.entries().collect::<Vec<_>>()
         )?;
 
         for (block_id, _) in body.blocks.iter() {

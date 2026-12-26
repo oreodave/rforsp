@@ -5,7 +5,7 @@
 
 use crate::{
     helper::IdCounter,
-    verification::terms::{Row, RowVar, TypeVar},
+    verification::types::terms::{Row, RowVar, TypeVar},
 };
 
 /// A generator for type and row variables.

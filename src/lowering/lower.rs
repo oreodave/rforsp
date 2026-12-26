@@ -3,16 +3,13 @@
 use crate::{
     diagnostics::{Class, Diagnostic, Diagnostics, Site, conv::ice},
     interner::{SYM_IF, SYM_REC},
-    lowering::{
-        LoweringError, LoweringErrorKind,
-        env::Environment,
-        sir::{
-            Block, BlockId, Body, BodyId, ClosureMode, Datum, DatumId,
-            Instruction, Module, Terminator, TerminatorKind,
-        },
-    },
+    lowering::{LoweringError, LoweringErrorKind, env::Environment},
     parser::{HirForm, HirKind},
     runtime::{PrimitiveRegistry, RuntimeVariableRegistry},
+    sir::{
+        Block, BlockId, Body, BodyId, ClosureMode, Datum, DatumId, Instruction,
+        Module, Terminator, TerminatorKind,
+    },
     source::SyntaxId,
 };
 
@@ -612,11 +609,11 @@ mod tests {
         diagnostics::{Class, Diagnostics, Site},
         helper::Id,
         interner::{SYM_IF, SYM_REC, SymId},
-        lowering::sir::{
+        parser::{HirForm, HirKind},
+        sir::{
             BlockId, BodyId, CaptureSource, ClosureMode, Datum, DatumId,
             Instruction, Module, Target, TerminatorKind,
         },
-        parser::{HirForm, HirKind},
         source::{SourceId, Span, SyntaxId},
     };
 
@@ -854,7 +851,7 @@ mod tests {
         );
         assert_eq!(child.origin, Some(inner_id));
         assert_eq!(child.captures.len(), 1);
-        let middle_capture = crate::lowering::sir::CaptureId::from_index(0);
+        let middle_capture = crate::sir::CaptureId::from_index(0);
         assert_eq!(
             child.captures.entries().copied().collect::<Vec<_>>(),
             [CaptureSource::Captured(middle_capture)]

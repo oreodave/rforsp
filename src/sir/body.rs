@@ -4,7 +4,7 @@
 use crate::{
     define_id,
     helper::{IdCounter, Table},
-    lowering::sir::{Block, BlockId},
+    sir::{Block, BlockId},
     source::SyntaxId,
 };
 

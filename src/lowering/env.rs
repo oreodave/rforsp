@@ -9,10 +9,8 @@ use std::collections::HashMap;
 
 use crate::{
     interner::SymId,
-    lowering::sir::{
-        BodyId, CaptureId, CaptureSource, LocalId, Module, Target,
-    },
     runtime::{PrimitiveRegistry, RuntimeVariableRegistry},
+    sir::{BodyId, CaptureId, CaptureSource, LocalId, Module, Target},
 };
 
 /// A Scope is a mapping between [`SymId`] and [`LocalId`] within the
@@ -232,7 +230,7 @@ impl Environment {
 #[expect(clippy::panic, reason = "test failures report unexpected targets")]
 mod tests {
     use super::*;
-    use crate::{context::Compilation, lowering::sir::Body};
+    use crate::{context::Compilation, sir::Body};
 
     /// Compare resolved targets by variant and slot without changing the IR API.
     fn assert_target(actual: Option<Target>, expected: Option<Target>) {

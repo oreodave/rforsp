@@ -6,10 +6,10 @@ use std::fmt::Write;
 use crate::{
     context::Compilation,
     lexer::Token,
-    lowering::sir::{
+    parser::{HirForm, HirKind, dfs},
+    sir::{
         BlockId, BodyId, Datum, Instruction, Module, Target, TerminatorKind,
     },
-    parser::{HirForm, HirKind, dfs},
     source::{SourceId, SyntaxId},
 };
 

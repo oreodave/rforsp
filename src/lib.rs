@@ -10,6 +10,7 @@ pub mod runtime;
 pub mod lexer;
 pub mod lowering;
 pub mod parser;
+pub mod sir;
 pub mod source;
 pub mod verification;
 

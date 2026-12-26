@@ -1,10 +1,13 @@
 //! Runtime variable types and registry.
 
-use crate::interner::{Interner, SymId};
+use crate::{
+    define_id,
+    helper::Table,
+    interner::{Interner, SymId},
+    u32_index,
+};
 
-/// ID for an entry in the runtime variable registry.
-#[derive(Debug, Eq, PartialEq, Copy, Clone)]
-pub struct RuntimeVariableId(usize);
+define_id!(pub RuntimeVariableId);
 
 /// Type for runtime variable
 pub struct RuntimeVariable {
@@ -16,7 +19,7 @@ pub struct RuntimeVariable {
 /// Registry of runtime variables, filled during session initialisation.
 pub struct RuntimeVariableRegistry {
     /// Raw vector of variables - indexing derives [`RuntimeVariableId`].
-    variables: Vec<RuntimeVariable>,
+    variables: Table<RuntimeVariableId, RuntimeVariable>,
 }
 
 /// Names of default runtime variables within the rForsp language.
@@ -28,7 +31,7 @@ impl RuntimeVariableRegistry {
     #[must_use]
     const fn new() -> Self {
         Self {
-            variables: Vec::new(),
+            variables: Table::new(),
         }
     }
 
@@ -49,9 +52,7 @@ impl RuntimeVariableRegistry {
     fn add(&mut self, sym: SymId) -> RuntimeVariableId {
         // TODO(oreo)[2026-08-17 08:31]: propagate fields required for
         // `RuntimeVariable` to function signature.
-        let id = RuntimeVariableId(self.variables.len());
-        self.variables.push(RuntimeVariable { sym });
-        id
+        self.variables.push(RuntimeVariable { sym })
     }
 
     /// Get the associated [`RuntimeVariable`] attached to the given
@@ -61,8 +62,15 @@ impl RuntimeVariableRegistry {
     /// - If given `id` is not valid.
     #[must_use]
     pub fn get(&self, id: RuntimeVariableId) -> &RuntimeVariable {
-        assert!(id.0 < self.variables.len(), "Expected valid id.");
-        &self.variables[id.0]
+        self.variables.get(id)
+    }
+
+    /// Get the associated [`RuntimeVariable`] attached to the given
+    /// [`RuntimeVariableId`], returning `None` if no such [`RuntimeVariable`]
+    /// is registered.
+    #[must_use]
+    pub fn get_opt(&self, id: RuntimeVariableId) -> Option<&RuntimeVariable> {
+        self.variables.get_opt(id)
     }
 
     /// Return an iterator over the [`SymId`] of all variables within the
@@ -70,7 +78,11 @@ impl RuntimeVariableRegistry {
     pub fn iter_syms(
         &self,
     ) -> impl ExactSizeIterator<Item = (RuntimeVariableId, SymId)> {
-        (0..self.variables.len())
-            .map(|i| (RuntimeVariableId(i), self.variables[i].sym))
+        (0..u32_index(self.variables.len())).map(|i| {
+            (
+                RuntimeVariableId(i),
+                self.variables.get(RuntimeVariableId(i)).sym,
+            )
+        })
     }
 }

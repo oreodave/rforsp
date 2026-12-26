@@ -33,7 +33,7 @@ pub struct Body {
     /// Local bindings.
     pub locals: IdCounter<LocalId>,
     /// Captured bindings.
-    captures: Table<CaptureId, CaptureSource>,
+    pub captures: Table<CaptureId, CaptureSource>,
 }
 
 impl Body {
@@ -50,11 +50,6 @@ impl Body {
             locals: IdCounter::new(),
             captures: Table::new(),
         }
-    }
-
-    /// Get the Captures within this Body.
-    pub fn captures(&self) -> impl ExactSizeIterator<Item = CaptureSource> {
-        self.captures.iter().map(|(_, y)| *y)
     }
 
     /// Add a capture to this [`Body`]s binding layout, returning [`CaptureId`].
@@ -89,7 +84,7 @@ mod tests {
         let mut body = Body::new(None);
 
         assert_eq!(body.locals.len(), 0);
-        assert_eq!(body.captures().len(), 0);
+        assert_eq!(body.captures.len(), 0);
 
         let first_local = body.locals.allocate();
         let second_local = body.locals.allocate();
@@ -100,7 +95,8 @@ mod tests {
         assert_ne!(first_local, second_local);
         assert_ne!(first_capture, second_capture);
         assert_eq!(body.locals.len(), 2);
-        let captures: Vec<CaptureSource> = body.captures().collect();
+        let captures: Vec<CaptureSource> =
+            body.captures.entries().copied().collect();
         assert_eq!(
             captures,
             [
@@ -120,7 +116,8 @@ mod tests {
         let repeated = body.add_capture(source);
 
         assert_eq!(first, repeated);
-        let captures: Vec<CaptureSource> = body.captures().collect();
+        let captures: Vec<CaptureSource> =
+            body.captures.entries().copied().collect();
         assert_eq!(captures, [source]);
     }
 }

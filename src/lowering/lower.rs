@@ -849,14 +849,14 @@ mod tests {
         let child = module.bodies.get(child_id);
         assert_eq!(mid.origin, Some(middle_id));
         assert_eq!(
-            mid.captures().collect::<Vec<_>>(),
+            mid.captures.entries().copied().collect::<Vec<_>>(),
             [CaptureSource::Local(local)]
         );
         assert_eq!(child.origin, Some(inner_id));
-        assert_eq!(child.captures().len(), 1);
+        assert_eq!(child.captures.len(), 1);
         let middle_capture = crate::lowering::sir::CaptureId::from_index(0);
         assert_eq!(
-            child.captures().collect::<Vec<_>>(),
+            child.captures.entries().copied().collect::<Vec<_>>(),
             [CaptureSource::Captured(middle_capture)]
         );
         let child_block = child.blocks.get(BlockId::default());
@@ -1250,7 +1250,13 @@ mod tests {
             ref other => panic!("expected closure in arm, got {other:?}"),
         };
         assert_eq!(
-            module.bodies.get(child_id).captures().collect::<Vec<_>>(),
+            module
+                .bodies
+                .get(child_id)
+                .captures
+                .entries()
+                .copied()
+                .collect::<Vec<_>>(),
             [CaptureSource::Local(arm_local)]
         );
         assert!(
@@ -1528,7 +1534,7 @@ mod tests {
         let entry = module.bodies.get(BodyId::default());
         assert_eq!(entry.origin, None);
         assert_eq!(entry.locals.len(), 0);
-        assert_eq!(entry.captures().len(), 0);
+        assert_eq!(entry.captures.len(), 0);
         assert_eq!(entry.blocks.len(), 1);
 
         let block = &entry.blocks.get(BlockId::default());
@@ -1568,7 +1574,7 @@ mod tests {
         let entry = module.bodies.get(BodyId::default());
         assert_eq!(entry.origin, None);
         assert_eq!(entry.locals.len(), 0);
-        assert_eq!(entry.captures().len(), 0);
+        assert_eq!(entry.captures.len(), 0);
         assert_eq!(entry.blocks.len(), 1);
 
         let block = &entry.blocks.get(BlockId::default());
@@ -1609,7 +1615,7 @@ mod tests {
 
         let entry = module.bodies.get(BodyId::default());
         assert_eq!(entry.locals.len(), 1);
-        assert_eq!(entry.captures().len(), 0);
+        assert_eq!(entry.captures.len(), 0);
         let block = entry.blocks.get(BlockId::default());
         assert_eq!(block.instructions.len(), 4);
         let datum = match block.instructions[0] {

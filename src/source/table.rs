@@ -8,7 +8,6 @@ use crate::{
     define_id,
     helper::Table,
     source::{Position, Source, SourceError, Span},
-    u32_index,
 };
 
 define_id!(pub SourceId);

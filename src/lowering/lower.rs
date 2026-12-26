@@ -27,19 +27,15 @@ pub fn lower(
     primitives: &PrimitiveRegistry,
     variables: &RuntimeVariableRegistry,
 ) -> (Option<Module>, Diagnostics) {
-    let mut diagnostics = Diagnostics::new();
-    let lowerer = Lowerer::new(forms, &mut diagnostics, primitives, variables);
-    let module = lowerer.complete();
-
-    (module, diagnostics)
+    Lowerer::new(forms, primitives, variables).complete()
 }
 
 /// Lowerer state machine.
-struct Lowerer<'diags, 'forms> {
+struct Lowerer<'forms> {
     /// [`Module`] being built.
     module: Module,
     /// [`Diagnostics`] for [`Lowerer`].
-    diagnostics: &'diags mut Diagnostics,
+    diagnostics: Diagnostics,
     /// Lexical environment helper.
     env: Environment,
     /// [`Work`] to be completed.
@@ -48,18 +44,17 @@ struct Lowerer<'diags, 'forms> {
     block: BlockId,
 }
 
-impl<'diags, 'forms> Lowerer<'diags, 'forms> {
+impl<'forms> Lowerer<'forms> {
     /// Construct a new [`Lowerer`].
     fn new(
         forms: &'forms [HirForm],
-        diagnostics: &'diags mut Diagnostics,
         primitives: &PrimitiveRegistry,
         variables: &RuntimeVariableRegistry,
     ) -> Self {
         Self {
             module: Module::new(),
             env: Environment::new(variables, primitives),
-            diagnostics,
+            diagnostics: Diagnostics::new(),
             work: vec![
                 Work::FinishBody {
                     expected_body: BodyId::default(),
@@ -79,7 +74,7 @@ impl<'diags, 'forms> Lowerer<'diags, 'forms> {
     ///
     /// Return Some([`Module`]) if and only if no errors arise during this
     /// process.
-    fn complete(mut self) -> Option<Module> {
+    fn complete(mut self) -> (Option<Module>, Diagnostics) {
         while let Some(work) = self.work.pop() {
             match work {
                 Work::Body { forms, exit } => {
@@ -149,7 +144,10 @@ impl<'diags, 'forms> Lowerer<'diags, 'forms> {
             }
         }
 
-        (!self.diagnostics.has_errors()).then_some(self.module)
+        (
+            (!self.diagnostics.has_errors()).then_some(self.module),
+            self.diagnostics,
+        )
     }
 
     /// Lower a singular [`HirForm`], adjusting the [`Module`] as required.

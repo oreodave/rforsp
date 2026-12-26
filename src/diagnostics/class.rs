@@ -138,6 +138,9 @@ classes! {
     /// generated in a phase.
     ICEDroppedOutput => ICE, Bug, "DROPPED_OUTPUT";
 
+    /// SIR contains a reference that violates structural invariants.
+    ICEStructural => ICE, Bug, "STRUCTURAL";
+
     /// Lowering received a bind or load in a datum position.
     ICEInvalidHIRDatum => ICE, Bug, "INVALID_HIR_DATUM";
 

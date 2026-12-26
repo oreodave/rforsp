@@ -9,6 +9,11 @@
 //! Algebra, abbreviated to rFST), then solving them to produce a sequence of
 //! facts about the program.
 
+/// Structural verifier.
+pub(crate) mod structural {
+    pub mod error;
+}
+
 /// Type verifier.
 mod types {
     mod solver;

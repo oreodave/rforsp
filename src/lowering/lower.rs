@@ -3,16 +3,13 @@
 use crate::{
     diagnostics::{Class, Diagnostic, Diagnostics, Site, conv::ice},
     interner::{SYM_IF, SYM_REC},
-    lowering::{
-        LoweringError, LoweringErrorKind,
-        env::Environment,
-        sir::{
-            Block, BlockId, Body, BodyId, ClosureMode, Datum, DatumId,
-            Instruction, Module, Terminator, TerminatorKind,
-        },
-    },
+    lowering::{LoweringError, LoweringErrorKind, env::Environment},
     parser::{HirForm, HirKind},
     runtime::{PrimitiveRegistry, RuntimeVariableRegistry},
+    sir::{
+        Block, BlockId, Body, BodyId, ClosureMode, Datum, DatumId, Instruction,
+        Module, Terminator, TerminatorKind,
+    },
     source::SyntaxId,
 };
 
@@ -27,19 +24,15 @@ pub fn lower(
     primitives: &PrimitiveRegistry,
     variables: &RuntimeVariableRegistry,
 ) -> (Option<Module>, Diagnostics) {
-    let mut diagnostics = Diagnostics::new();
-    let lowerer = Lowerer::new(forms, &mut diagnostics, primitives, variables);
-    let module = lowerer.complete();
-
-    (module, diagnostics)
+    Lowerer::new(forms, primitives, variables).complete()
 }
 
 /// Lowerer state machine.
-struct Lowerer<'diags, 'forms> {
+struct Lowerer<'forms> {
     /// [`Module`] being built.
     module: Module,
     /// [`Diagnostics`] for [`Lowerer`].
-    diagnostics: &'diags mut Diagnostics,
+    diagnostics: Diagnostics,
     /// Lexical environment helper.
     env: Environment,
     /// [`Work`] to be completed.
@@ -48,18 +41,17 @@ struct Lowerer<'diags, 'forms> {
     block: BlockId,
 }
 
-impl<'diags, 'forms> Lowerer<'diags, 'forms> {
+impl<'forms> Lowerer<'forms> {
     /// Construct a new [`Lowerer`].
     fn new(
         forms: &'forms [HirForm],
-        diagnostics: &'diags mut Diagnostics,
         primitives: &PrimitiveRegistry,
         variables: &RuntimeVariableRegistry,
     ) -> Self {
         Self {
             module: Module::new(),
             env: Environment::new(variables, primitives),
-            diagnostics,
+            diagnostics: Diagnostics::new(),
             work: vec![
                 Work::FinishBody {
                     expected_body: BodyId::default(),
@@ -79,7 +71,7 @@ impl<'diags, 'forms> Lowerer<'diags, 'forms> {
     ///
     /// Return Some([`Module`]) if and only if no errors arise during this
     /// process.
-    fn complete(mut self) -> Option<Module> {
+    fn complete(mut self) -> (Option<Module>, Diagnostics) {
         while let Some(work) = self.work.pop() {
             match work {
                 Work::Body { forms, exit } => {
@@ -149,7 +141,10 @@ impl<'diags, 'forms> Lowerer<'diags, 'forms> {
             }
         }
 
-        (!self.diagnostics.has_errors()).then_some(self.module)
+        (
+            (!self.diagnostics.has_errors()).then_some(self.module),
+            self.diagnostics,
+        )
     }
 
     /// Lower a singular [`HirForm`], adjusting the [`Module`] as required.
@@ -229,10 +224,9 @@ impl<'diags, 'forms> Lowerer<'diags, 'forms> {
         exit: TerminatorKind,
     ) -> Recognition<'forms> {
         let is_prim_call = |index, sym| {
-            forms.get(index).is_some_and(|form: &HirForm| {
-                matches!(form.kind, HirKind::Call(item) if item == sym)
-                    && self.env.is_primordial(sym)
-            })
+            forms.get(index).is_some_and(
+                |form: &HirForm| matches!(form.kind, HirKind::Call(item) if item == sym),
+            ) && self.env.is_primordial(sym)
         };
 
         if is_prim_call(1, SYM_REC) {
@@ -615,11 +609,11 @@ mod tests {
         diagnostics::{Class, Diagnostics, Site},
         helper::Id,
         interner::{SYM_IF, SYM_REC, SymId},
-        lowering::sir::{
+        parser::{HirForm, HirKind},
+        sir::{
             BlockId, BodyId, CaptureSource, ClosureMode, Datum, DatumId,
             Instruction, Module, Target, TerminatorKind,
         },
-        parser::{HirForm, HirKind},
         source::{SourceId, Span, SyntaxId},
     };
 
@@ -852,14 +846,14 @@ mod tests {
         let child = module.bodies.get(child_id);
         assert_eq!(mid.origin, Some(middle_id));
         assert_eq!(
-            mid.captures().collect::<Vec<_>>(),
+            mid.captures.entries().copied().collect::<Vec<_>>(),
             [CaptureSource::Local(local)]
         );
         assert_eq!(child.origin, Some(inner_id));
-        assert_eq!(child.captures().len(), 1);
-        let middle_capture = crate::lowering::sir::CaptureId::from_index(0);
+        assert_eq!(child.captures.len(), 1);
+        let middle_capture = crate::sir::CaptureId::from_index(0);
         assert_eq!(
-            child.captures().collect::<Vec<_>>(),
+            child.captures.entries().copied().collect::<Vec<_>>(),
             [CaptureSource::Captured(middle_capture)]
         );
         let child_block = child.blocks.get(BlockId::default());
@@ -1253,7 +1247,13 @@ mod tests {
             ref other => panic!("expected closure in arm, got {other:?}"),
         };
         assert_eq!(
-            module.bodies.get(child_id).captures().collect::<Vec<_>>(),
+            module
+                .bodies
+                .get(child_id)
+                .captures
+                .entries()
+                .copied()
+                .collect::<Vec<_>>(),
             [CaptureSource::Local(arm_local)]
         );
         assert!(
@@ -1531,7 +1531,7 @@ mod tests {
         let entry = module.bodies.get(BodyId::default());
         assert_eq!(entry.origin, None);
         assert_eq!(entry.locals.len(), 0);
-        assert_eq!(entry.captures().len(), 0);
+        assert_eq!(entry.captures.len(), 0);
         assert_eq!(entry.blocks.len(), 1);
 
         let block = &entry.blocks.get(BlockId::default());
@@ -1571,7 +1571,7 @@ mod tests {
         let entry = module.bodies.get(BodyId::default());
         assert_eq!(entry.origin, None);
         assert_eq!(entry.locals.len(), 0);
-        assert_eq!(entry.captures().len(), 0);
+        assert_eq!(entry.captures.len(), 0);
         assert_eq!(entry.blocks.len(), 1);
 
         let block = &entry.blocks.get(BlockId::default());
@@ -1612,7 +1612,7 @@ mod tests {
 
         let entry = module.bodies.get(BodyId::default());
         assert_eq!(entry.locals.len(), 1);
-        assert_eq!(entry.captures().len(), 0);
+        assert_eq!(entry.captures.len(), 0);
         let block = entry.blocks.get(BlockId::default());
         assert_eq!(block.instructions.len(), 4);
         let datum = match block.instructions[0] {

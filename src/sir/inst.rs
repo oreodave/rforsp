@@ -2,8 +2,8 @@
 //! representing executable code.
 
 use crate::{
-    lowering::sir::{BodyId, CaptureId, DatumId, LocalId},
     runtime::{PrimitiveId, RuntimeVariableId},
+    sir::{BodyId, CaptureId, DatumId, LocalId},
 };
 
 /// Instructions within SIR.

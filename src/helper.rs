@@ -85,7 +85,7 @@ macro_rules! define_id {
 /// let _body = bodies.get(DatumId::from_index(0));
 /// ```
 #[derive(Debug)]
-pub struct Table<I, T> {
+pub struct Table<I: Id, T> {
     /// Entries in allocation order.
     entries: Vec<T>,
     /// Associate the table with its ID type without storing IDs.
@@ -121,7 +121,7 @@ impl<I: Id, T> Table<I, T> {
     #[must_use]
     #[track_caller]
     pub fn get(&self, id: I) -> &T {
-        self.entries.get(id.index()).expect("ID outside table")
+        self.get_opt(id).expect("ID outside table")
     }
 
     /// Retrieve an entry mutably by ID.
@@ -131,7 +131,19 @@ impl<I: Id, T> Table<I, T> {
     #[must_use]
     #[track_caller]
     pub fn get_mut(&mut self, id: I) -> &mut T {
-        self.entries.get_mut(id.index()).expect("ID outside table")
+        self.get_opt_mut(id).expect("ID outside table")
+    }
+
+    /// Check if the given ID is valid in this table.
+    #[must_use]
+    pub fn get_opt(&self, id: I) -> Option<&T> {
+        self.entries.get(id.index())
+    }
+
+    /// Check if the given ID is valid in this table.
+    #[must_use]
+    pub fn get_opt_mut(&mut self, id: I) -> Option<&mut T> {
+        self.entries.get_mut(id.index())
     }
 
     /// Iterate over IDs and entries in allocation order.
@@ -142,6 +154,13 @@ impl<I: Id, T> Table<I, T> {
             .iter()
             .enumerate()
             .map(|(index, entry)| (I::from_index(index), entry))
+    }
+
+    /// Iterate over just the entries.
+    pub fn entries(
+        &self,
+    ) -> impl ExactSizeIterator<Item = &T> + DoubleEndedIterator {
+        self.entries.iter()
     }
 
     /// Return the number of entries.
@@ -165,7 +184,7 @@ impl<I: Id, T> Default for Table<I, T> {
 
 /// Allocate dense IDs without storing an entry for each ID.
 #[derive(Debug)]
-pub struct IdCounter<I> {
+pub struct IdCounter<I: Id> {
     /// Number of IDs allocated so far.
     next: usize,
     /// Associate the counter with its ID type without storing IDs.
@@ -196,6 +215,12 @@ impl<I: Id> IdCounter<I> {
             .checked_add(1)
             .expect("ID count exceeds usize::MAX");
         id
+    }
+
+    /// Is the given ID valid for this counter?
+    #[must_use]
+    pub fn valid_id(&self, id: I) -> bool {
+        id.index() < self.len()
     }
 
     /// Return the number of IDs allocated.

@@ -1,26 +1,24 @@
 //! Lexical scopes and environments.
 //!
 //! This helper provides binding information for
-//! [`Body`][crate::lowering::sir::Body]s as well as construction helpers for
+//! [`Body`][crate::sir::Body]s as well as construction helpers for
 //! capturing bindings across several nested
-//! [`Body`][crate::lowering::sir::Body]s.
+//! [`Body`][crate::sir::Body]s.
 
 use std::collections::HashMap;
 
 use crate::{
     interner::SymId,
-    lowering::sir::{
-        BodyId, CaptureId, CaptureSource, LocalId, Module, Target,
-    },
     runtime::{PrimitiveRegistry, RuntimeVariableRegistry},
+    sir::{BodyId, CaptureId, CaptureSource, LocalId, Module, Target},
 };
 
 /// A Scope is a mapping between [`SymId`] and [`LocalId`] within the
-/// [`Body`][crate::lowering::sir::Body] being processed.
+/// [`Body`][crate::sir::Body] being processed.
 type Scope = HashMap<SymId, LocalId>;
 
 /// A frame within the [`Environment`].  This correlates to a single
-/// [`Body`][crate::lowering::sir::Body] being processed.
+/// [`Body`][crate::sir::Body] being processed.
 struct Frame {
     /// [`BodyId`] that this frame is attached to.
     body: BodyId,
@@ -232,7 +230,7 @@ impl Environment {
 #[expect(clippy::panic, reason = "test failures report unexpected targets")]
 mod tests {
     use super::*;
-    use crate::{context::Compilation, lowering::sir::Body};
+    use crate::{context::Compilation, sir::Body};
 
     /// Compare resolved targets by variant and slot without changing the IR API.
     fn assert_target(actual: Option<Target>, expected: Option<Target>) {
@@ -284,7 +282,7 @@ mod tests {
         assert_target(env.resolve(x, &mut module), Some(Target::Local(outer)));
         assert_target(env.resolve(y, &mut module), None);
         assert_eq!(module.get_entry().locals.len(), 3);
-        assert_eq!(module.get_entry().captures().len(), 0);
+        assert_eq!(module.get_entry().captures.len(), 0);
     }
 
     #[test]
@@ -307,7 +305,13 @@ mod tests {
         let capture = captured(&env, x, &mut module);
         assert_eq!(captured(&env, x, &mut module), capture);
         assert_eq!(
-            module.bodies.get(child).captures().collect::<Vec<_>>(),
+            module
+                .bodies
+                .get(child)
+                .captures
+                .iter()
+                .map(|x| *x.1)
+                .collect::<Vec<_>>(),
             [CaptureSource::Local(outer)]
         );
         env.bind(x, inner);
@@ -315,7 +319,7 @@ mod tests {
         assert_eq!(env.close_frame(), child);
         assert_target(env.resolve(x, &mut module), Some(Target::Local(outer)));
         assert_target(env.resolve(y, &mut module), None);
-        assert_eq!(module.get_entry().captures().len(), 0);
+        assert_eq!(module.get_entry().captures.len(), 0);
         assert_eq!(env.close_frame(), BodyId::default());
         assert!(
             env.frames.is_empty(),
@@ -350,17 +354,29 @@ mod tests {
         let middle_x = captured(&env, x, &mut module);
         assert_ne!(middle_x, middle_y);
         assert_eq!(
-            module.bodies.get(middle).captures().collect::<Vec<_>>(),
+            module
+                .bodies
+                .get(middle)
+                .captures
+                .entries()
+                .copied()
+                .collect::<Vec<_>>(),
             [CaptureSource::Local(y_local), CaptureSource::Local(x_local)]
         );
         assert_eq!(
-            module.bodies.get(leaf).captures().collect::<Vec<_>>(),
+            module
+                .bodies
+                .get(leaf)
+                .captures
+                .entries()
+                .copied()
+                .collect::<Vec<_>>(),
             [
                 CaptureSource::Captured(middle_x),
                 CaptureSource::Captured(middle_y)
             ]
         );
-        assert_eq!(module.get_entry().captures().len(), 0);
+        assert_eq!(module.get_entry().captures.len(), 0);
     }
 
     #[test]
@@ -381,11 +397,17 @@ mod tests {
 
         let _ = captured(&env, x, &mut module);
         assert_eq!(
-            module.bodies.get(leaf).captures().collect::<Vec<_>>(),
+            module
+                .bodies
+                .get(leaf)
+                .captures
+                .entries()
+                .copied()
+                .collect::<Vec<_>>(),
             [CaptureSource::Local(inner)]
         );
-        assert_eq!(module.bodies.get(middle).captures().len(), 0);
-        assert_eq!(module.get_entry().captures().len(), 0);
+        assert_eq!(module.bodies.get(middle).captures.len(), 0);
+        assert_eq!(module.get_entry().captures.len(), 0);
     }
 
     #[test]
@@ -419,7 +441,7 @@ mod tests {
             env.open_frame(child);
             assert!(env.is_primordial(sym), "the builtin is initially visible");
             assert_target(env.resolve(sym, &mut module), Some(target));
-            assert_eq!(module.bodies.get(child).captures().len(), 0);
+            assert_eq!(module.bodies.get(child).captures.len(), 0);
             assert_eq!(env.close_frame(), child);
 
             env.enter_scope();
@@ -437,7 +459,13 @@ mod tests {
             );
             let _ = captured(&env, sym, &mut module);
             assert_eq!(
-                module.bodies.get(child).captures().collect::<Vec<_>>(),
+                module
+                    .bodies
+                    .get(child)
+                    .captures
+                    .entries()
+                    .copied()
+                    .collect::<Vec<_>>(),
                 [CaptureSource::Local(local)]
             );
             assert_eq!(env.close_frame(), child);
@@ -448,6 +476,6 @@ mod tests {
             );
             assert_target(env.resolve(sym, &mut module), Some(target));
         }
-        assert_eq!(module.get_entry().captures().len(), 0);
+        assert_eq!(module.get_entry().captures.len(), 0);
     }
 }

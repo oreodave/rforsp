@@ -45,64 +45,79 @@ impl From<SourceTableError> for Diagnostic {
 impl From<LexError> for Diagnostic {
     fn from(e: LexError) -> Self {
         let site = Site::Raw(e.origin);
-        let message = match e.kind {
-            LexErrorKind::UnknownCharacter => "Unrecognised character",
-            LexErrorKind::BindInvalid => {
-                "Expected Symbol immediately after Bind ($)"
+        let (class, message) = match e.kind {
+            LexErrorKind::UnknownCharacter => {
+                (Class::LexUnknownCharacter, "Unrecognised character")
             }
-            LexErrorKind::LoadInvalid => {
-                "Expected Symbol immediately after Load (^)"
-            }
+            LexErrorKind::BindInvalid => (
+                Class::LexBindInvalid,
+                "Expected Symbol immediately after Bind ($)",
+            ),
+            LexErrorKind::LoadInvalid => (
+                Class::LexLoadInvalid,
+                "Expected Symbol immediately after Load (^)",
+            ),
         };
 
-        Self::new(e.kind.into(), site, message)
+        Self::new(class, site, message)
     }
 }
 
 impl From<ParseError> for Diagnostic {
     fn from(e: ParseError) -> Self {
         let site = Site::Raw(e.origin);
-        let message = match e.kind {
-            ParseErrorKind::IntOverflow => {
-                "Integer literal does not fit in a 64 bit signed integer"
-            }
-            ParseErrorKind::NestedQuote => {
-                "Expected a form after Quote ('), found another Quote"
-            }
-            ParseErrorKind::QuoteWithoutForm => {
-                "Expected a form after Quote (')"
-            }
-            ParseErrorKind::BindingInDatum => {
-                "Expected a datum, found a Bind ($) or Load (^)"
-            }
-            ParseErrorKind::UnterminatedVector => {
-                "Vector opened with [ was never closed"
-            }
-            ParseErrorKind::UnterminatedList => {
-                "List opened with ( was never closed"
-            }
-            ParseErrorKind::MismatchedCloser => {
-                "Closer does not match the innermost open Vector or List"
-            }
-            ParseErrorKind::UnexpectedCloser => {
-                "Closer with no matching opener"
-            }
+        let (class, message) = match e.kind {
+            ParseErrorKind::IntOverflow => (
+                Class::ParseIntOverflow,
+                "Integer literal does not fit in a 64 bit signed integer",
+            ),
+            ParseErrorKind::NestedQuote => (
+                Class::ParseNestedQuote,
+                "Expected a form after Quote ('), found another Quote",
+            ),
+            ParseErrorKind::QuoteWithoutForm => (
+                Class::ParseQuoteWithoutForm,
+                "Expected a form after Quote (')",
+            ),
+            ParseErrorKind::BindingInDatum => (
+                Class::ParseBindingInDatum,
+                "Expected a datum, found a Bind ($) or Load (^)",
+            ),
+            ParseErrorKind::UnterminatedVector => (
+                Class::ParseUnterminatedVector,
+                "Vector opened with [ was never closed",
+            ),
+            ParseErrorKind::UnterminatedList => (
+                Class::ParseUnterminatedList,
+                "List opened with ( was never closed",
+            ),
+            ParseErrorKind::MismatchedCloser => (
+                Class::ParseMismatchedCloser,
+                "Closer does not match the innermost open Vector or List",
+            ),
+            ParseErrorKind::UnexpectedCloser => (
+                Class::ParseUnexpectedCloser,
+                "Closer with no matching opener",
+            ),
         };
 
-        Self::new(e.kind.into(), site, message)
+        Self::new(class, site, message)
     }
 }
 
 impl From<LoweringError> for Diagnostic {
     fn from(e: LoweringError) -> Self {
-        let message = match e.kind {
-            LoweringErrorKind::UnresolvedSymbol => "Unresolved symbol",
-            LoweringErrorKind::RecursionDataOperand => {
-                "Data operand for `rec` operator"
+        let (class, message) = match e.kind {
+            LoweringErrorKind::UnresolvedSymbol => {
+                (Class::LoweringUnresolvedSymbol, "Unresolved symbol")
             }
+            LoweringErrorKind::RecursionDataOperand => (
+                Class::LoweringRecursionDataOperand,
+                "Data operand for `rec` operator",
+            ),
         };
 
-        Self::new(e.kind.into(), Site::Syntax(e.origin), message)
+        Self::new(class, Site::Syntax(e.origin), message)
     }
 }
 
@@ -194,12 +209,14 @@ mod tests {
             span: Span::new(0, 3),
         };
 
-        for kind in [
-            LexErrorKind::UnknownCharacter,
-            LexErrorKind::BindInvalid,
-            LexErrorKind::LoadInvalid,
+        for (kind, class) in [
+            (LexErrorKind::UnknownCharacter, Class::LexUnknownCharacter),
+            (LexErrorKind::BindInvalid, Class::LexBindInvalid),
+            (LexErrorKind::LoadInvalid, Class::LexLoadInvalid),
         ] {
             let diag = Diagnostic::from(LexError { origin, kind });
+            assert_eq!(diag.class, class, "{kind:?}");
+            assert_eq!(diag.class.phase(), Phase::Lex, "{kind:?}");
             assert_eq!(
                 diag.site,
                 Site::Raw(origin),
@@ -220,17 +237,34 @@ mod tests {
             span: Span::new(0, 2),
         };
 
-        for kind in [
-            ParseErrorKind::IntOverflow,
-            ParseErrorKind::NestedQuote,
-            ParseErrorKind::QuoteWithoutForm,
-            ParseErrorKind::BindingInDatum,
-            ParseErrorKind::UnterminatedVector,
-            ParseErrorKind::UnterminatedList,
-            ParseErrorKind::MismatchedCloser,
-            ParseErrorKind::UnexpectedCloser,
+        for (kind, class) in [
+            (ParseErrorKind::IntOverflow, Class::ParseIntOverflow),
+            (ParseErrorKind::NestedQuote, Class::ParseNestedQuote),
+            (
+                ParseErrorKind::QuoteWithoutForm,
+                Class::ParseQuoteWithoutForm,
+            ),
+            (ParseErrorKind::BindingInDatum, Class::ParseBindingInDatum),
+            (
+                ParseErrorKind::UnterminatedVector,
+                Class::ParseUnterminatedVector,
+            ),
+            (
+                ParseErrorKind::UnterminatedList,
+                Class::ParseUnterminatedList,
+            ),
+            (
+                ParseErrorKind::MismatchedCloser,
+                Class::ParseMismatchedCloser,
+            ),
+            (
+                ParseErrorKind::UnexpectedCloser,
+                Class::ParseUnexpectedCloser,
+            ),
         ] {
             let diag = Diagnostic::from(ParseError { origin, kind });
+            assert_eq!(diag.class, class, "{kind:?}");
+            assert_eq!(diag.class.phase(), Phase::Parse, "{kind:?}");
             assert_eq!(
                 diag.site,
                 Site::Raw(origin),
@@ -249,14 +283,24 @@ mod tests {
             .add_source_raw("t", "x".into())
             .expect("within bound");
         let origin = sources.add_origin(source, crate::source::Span::new(0, 1));
-        let diag = Diagnostic::from(LoweringError {
-            origin,
-            kind: LoweringErrorKind::UnresolvedSymbol,
-        });
-        assert_eq!(diag.class, Class::LoweringUnresolvedSymbol);
-        assert_eq!(diag.class.phase(), Phase::Lowering);
-        assert_eq!(diag.site, Site::Syntax(origin));
-        assert_eq!(diag.message, "Unresolved symbol");
+        for (kind, class, message) in [
+            (
+                LoweringErrorKind::UnresolvedSymbol,
+                Class::LoweringUnresolvedSymbol,
+                "Unresolved symbol",
+            ),
+            (
+                LoweringErrorKind::RecursionDataOperand,
+                Class::LoweringRecursionDataOperand,
+                "Data operand for `rec` operator",
+            ),
+        ] {
+            let diag = Diagnostic::from(LoweringError { origin, kind });
+            assert_eq!(diag.class, class, "{kind:?}");
+            assert_eq!(diag.class.phase(), Phase::Lowering, "{kind:?}");
+            assert_eq!(diag.site, Site::Syntax(origin));
+            assert_eq!(diag.message, message);
+        }
     }
 
     #[test]

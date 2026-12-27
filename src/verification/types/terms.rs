@@ -49,6 +49,7 @@ pub struct Effect {
 }
 
 /// Constraint equations on terms within the type system.
+#[derive(Debug)]
 pub enum Constraint {
     /// Equivalence between two [`Row`]s.
     RowEq(Row, Row),

@@ -5,8 +5,22 @@
 
 use crate::{
     helper::IdCounter,
-    verification::types::terms::{Row, RowVar, TypeVar},
+    verification::types::{Constraint, Row, RowVar, TypeVar},
 };
+
+/// System of constraint equations.
+#[derive(Debug, Default)]
+pub struct Solver {
+    /// Supply for new type/row variables.
+    supply: Supply,
+    /// Current input row.
+    input: Row,
+    /// Current output row.
+    output: Row,
+    /// Constraints recorded within solver.
+    constraints: Vec<Constraint>,
+    // closure bodies: ?
+}
 
 /// A generator for type and row variables.
 #[derive(Debug, Default)]
@@ -33,17 +47,4 @@ impl Supply {
     pub fn new_row(&mut self) -> RowVar {
         self.rows.allocate()
     }
-}
-
-/// System of constraint equations.
-#[derive(Debug, Default)]
-pub struct Solver {
-    /// Supply for new type/row variables.
-    supply: Supply,
-    /// Current input row.
-    input: Row,
-    /// Current output row.
-    output: Row,
-    // constraints: ?
-    // closure bodies: ?
 }

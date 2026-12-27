@@ -51,7 +51,7 @@ pub fn compile(
     let module = lower_forms(&body, diagnostics, ctx)?;
     let _ = log_sir(&body, &module, log, ctx, log_out);
 
-    let checked_module = structural_check(&module, diagnostics, ctx);
+    let checked_module = structural_check(&module, diagnostics, ctx)?;
 
     Ok(())
 }

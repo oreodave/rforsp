@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+snapshot=$(mktemp -d "${TMPDIR:-/tmp}/rforsp-pre-commit.XXXXXXXX")
+trap 'rm -rf -- "$snapshot"' 0
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+git checkout-index --all --prefix="$snapshot/"
+cd "$snapshot"
+export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-A warnings"
+cargo fmt -- --check
+cargo doc --no-deps --document-private-items
+cargo check --all-targets

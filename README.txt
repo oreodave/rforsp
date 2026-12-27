@@ -12,72 +12,98 @@
    \_/________________________________/
 
 
-rForsp is a hybrid language of Forth and Lisp.  It is based on the
-work of `xorvoid` (Anthony Bonkoski) on Forsp, a language with
-arguably greater simplicity than both Lisp or Forth on their own.  An
-excerpt from the README of the original repo describes it best:
+rForsp is an offshoot language based on Forsp, the work of `xorvoid` (Anthony
+Bonkoski).  This repository was forked from `xorvoid/forsp` [1].  For an
+exploration into Forsp itself, there is no better article than the original blog
+post [2].  Both the original repository as well as the article are extremely
+small reads and magnificently simple to understand, so I highly recommend
+looking at them before exploring this repository.
 
-> Forsp has:
-> - An S-Expression syntax like Lisp
-> - Function abstraction like Lisp
-> - Function application like Forth
-> - An environment structure like Lisp
-> - Lexically-scoped closures like Lisp (Scheme)
-> - Cons-cells / lists / atoms like Lisp
-> - A value/operand stack like Forth
-> - An ability to express the Lambda Calculus
-> - A Call-By-Push-Value evaluation order
-> - Only 3 syntax special forms: ' ^ $
-> - Only 1 eval-time special form: quote
-
-rForsp was forked from the repository `xorvoid/forsp` [1].  For an
-exploration into the language itself, there is no better article than
-the original blog post [2].  Both the original repository as well as
-the article are extremely small reads and magnificently simple to
-understand, so I highly recommend looking at them before reading
-further here.
+rForsp has:
+- Function abstraction like Lisp
+- Function application like Forth
+- An environment structure like Lisp
+- Lexically-scoped closures like Lisp (Scheme)
+- A value/operand stack like Forth
+- An ability to express the Lambda Calculus
+- A Call-By-Push-Value evaluation order
 
 ----------------------------------------------------------------------
 Raison d'être
 ----------------------------------------------------------------------
-rForsp is an exploration into whether Forsp can be more than a
-minimalist toy language.  I think there is something really special
-here, and I would like to put the work in to see if it can actually be
-made into something more capable.
+rForsp is an exploration into whether Forsp can be more than a minimalist toy
+language.  I think there is something really special here, and I would like to
+put the work in to see if it can actually be made into something more capable.
 
-To this end, I hope to introduce language changes and interpreter
-optimisations to make the language more competitive against others.
-In a sense I am refining the core Forsp language - hence the name
-rForsp for a Refined Forsp.
+To this end, I hope to introduce many language changes and optimisations to make
+the language more competitive against others.  In a sense I am refining the core
+Forsp language - hence the name rForsp for a Refined Forsp.
 
-----------------------------------------------------------------------
+--------------------------------------------------------------------------------
 Requirements
-----------------------------------------------------------------------
-- A C compiler that supports C23 (gcc and clang have been tested).
-- Make (GNU Make and bmake have been tested).
+--------------------------------------------------------------------------------
+- `rustc` (version 1.100.0 has been tested)
+- `cargo` (version 1.100.0 has been tested)
 
-----------------------------------------------------------------------
+--------------------------------------------------------------------------------
 Building
-----------------------------------------------------------------------
-Simply run `make` in the root of the project and the project will be
-built.  The binary will be located at `./bin/forsp`.
+--------------------------------------------------------------------------------
+First run:
+┌────
+│ ./scripts/verify
+└────
 
-To enable debug logs, such as from the `compute` phase or the GC,
-please see `./src/common.h` which describes the log flag system.  Also
-see `./Makefile` for more information.
+This should not fail on any release, but it's better to be safe than sorry.
+Once finished, simply run:
+┌────
+│ cargo build --release
+└────
+... which will compile a binary in `./target/release/rforsp`.
 
-----------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
 Running
-----------------------------------------------------------------------
-`make examples` runs the interpreter against all examples.
+--------------------------------------------------------------------------------
+To run a specific example:
+┌────
+│ cargo run --release -- ./examples/factorial.rfp
+└────
 
-`make run ARGS=/path/to/file.fp` will build the interpreter and run it
-against a file of your choice.
+A variety of options are available in the default interpreter
+┌────
+│ cargo run -- --help
+└────
 
-`./bin/forsp /path/to/file.fp` also works.
+To compile all the examples:
+┌────
+│ ./scripts/examples
+└────
 
-----------------------------------------------------------------------
+Any arguments you wish to pass to the compiler can be passed directly to
+`./scripts/examples'.
+
+--------------------------------------------------------------------------------
+Development
+--------------------------------------------------------------------------------
+Please setup the correct pre-commit hooks before starting any development:
+┌────
+│ git config --local core.hooksPath .githooks
+└────
+
+I also recommend setting up the `cargo-llvm-cov` tool as it provides useful test
+coverage statistics:
+┌────
+│ cargo install cargo-llvm-cov
+└────
+
+Run:
+┌────
+│ ./scripts/verify
+└────
+... whenever pushing to remote.
+
+--------------------------------------------------------------------------------
 Links
-----------------------------------------------------------------------
+--------------------------------------------------------------------------------
 [1] - https://github.com/xorvoid/forsp
 [2] - https://xorvoid.com/forsp.html

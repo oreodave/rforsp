@@ -8,6 +8,12 @@ use crate::define_id;
 define_id!(pub TypeVar);
 define_id!(pub RowVar);
 
+impl From<TypeVar> for ValueType {
+    fn from(x: TypeVar) -> Self {
+        Self::Var(x)
+    }
+}
+
 /// Encapsulation of types of values.
 ///
 /// We refer to variants that are not [`ValueType::Var`] as "concrete".

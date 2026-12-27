@@ -5,7 +5,7 @@ use crate::{
     interner::{SYM_IF, SYM_REC},
     lowering::{LoweringError, LoweringErrorKind, env::Environment},
     parser::{HirForm, HirKind},
-    runtime::{PrimitiveRegistry, RuntimeVariableRegistry},
+    runtime::{PrimitiveRegistry, VariableRegistry},
     sir::{
         Block, BlockId, Body, BodyId, ClosureMode, Datum, DatumId, Instruction,
         Module, Terminator, TerminatorKind,
@@ -22,7 +22,7 @@ use crate::{
 pub fn lower(
     forms: &[HirForm],
     primitives: &PrimitiveRegistry,
-    variables: &RuntimeVariableRegistry,
+    variables: &VariableRegistry,
 ) -> (Option<Module>, Diagnostics) {
     Lowerer::new(forms, primitives, variables).complete()
 }
@@ -46,7 +46,7 @@ impl<'forms> Lowerer<'forms> {
     fn new(
         forms: &'forms [HirForm],
         primitives: &PrimitiveRegistry,
-        variables: &RuntimeVariableRegistry,
+        variables: &VariableRegistry,
     ) -> Self {
         Self {
             module: Module::new(),

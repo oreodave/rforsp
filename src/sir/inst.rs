@@ -2,7 +2,7 @@
 //! representing executable code.
 
 use crate::{
-    runtime::{PrimitiveId, RuntimeVariableId},
+    runtime::{PrimitiveId, VariableId},
     sir::{BodyId, CaptureId, DatumId, LocalId},
 };
 
@@ -31,7 +31,7 @@ pub enum Target {
     /// Registered primitive.
     Primitive(PrimitiveId),
     /// Registered runtime variable.
-    Variable(RuntimeVariableId),
+    Variable(VariableId),
 }
 
 /// Calling mode attached to a constructed closure.

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use crate::{
     interner::SymId,
-    runtime::{PrimitiveRegistry, RuntimeVariableRegistry},
+    runtime::{PrimitiveRegistry, VariableRegistry},
     sir::{BodyId, CaptureId, CaptureSource, LocalId, Module, Target},
 };
 
@@ -91,16 +91,16 @@ impl Environment {
     /// Construct an [`Environment`] with one active [`Frame`] representing the
     /// "entry".
     pub fn new(
-        var_registry: &RuntimeVariableRegistry,
+        var_registry: &VariableRegistry,
         prim_registry: &PrimitiveRegistry,
     ) -> Self {
         let primordial = prim_registry
-            .iter_syms()
-            .map(|(id, sym)| (sym, Target::Primitive(id)))
+            .iter()
+            .map(|(id, prim)| (prim.sym, Target::Primitive(id)))
             .chain(
                 var_registry
-                    .iter_syms()
-                    .map(|(id, sym)| (sym, Target::Variable(id))),
+                    .iter()
+                    .map(|(id, var)| (var.sym, Target::Variable(id))),
             )
             .collect::<HashMap<SymId, Target>>();
 
@@ -416,14 +416,14 @@ mod tests {
         let mut env =
             Environment::new(&compilation.variables, &compilation.primitives);
         let mut module = Module::new();
-        let (primitive, primitive_sym) = compilation
+        let (primitive, prim) = compilation
             .primitives
-            .iter_syms()
+            .iter()
             .next()
             .expect("builtins include a primitive");
-        let (variable, variable_sym) = compilation
+        let (variable, var) = compilation
             .variables
-            .iter_syms()
+            .iter()
             .next()
             .expect("builtins include a runtime variable");
         let missing = compilation.interner.intern("missing");
@@ -434,8 +434,8 @@ mod tests {
         assert_target(env.resolve(missing, &mut module), None);
 
         for (sym, target) in [
-            (primitive_sym, Target::Primitive(primitive)),
-            (variable_sym, Target::Variable(variable)),
+            (prim.sym, Target::Primitive(primitive)),
+            (var.sym, Target::Variable(variable)),
         ] {
             let child = module.bodies.push(Body::new(None));
             env.open_frame(child);

@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use crate::{
     diagnostics::Diagnostics,
-    runtime::{PrimitiveRegistry, RuntimeVariableRegistry},
+    runtime::{PrimitiveRegistry, VariableRegistry},
     sir::{BlockId, Body, BodyId, Instruction, Module, Target, TerminatorKind},
     source::{SourceTable, SyntaxId},
     verification::structural::error::{StructuralError, StructuralErrorKind},
@@ -28,7 +28,7 @@ pub struct CheckedModule<'a> {
 
 /// Perform a structural check on the given [`Module`] using the compilation
 /// context ([`SourceTable`], [`PrimitiveRegistry`],
-/// [`RuntimeVariableRegistry`]).
+/// [`VariableRegistry`]).
 ///
 /// Returns a [`CheckedModule`] if checking was successful.
 #[must_use]
@@ -36,7 +36,7 @@ pub fn check<'a>(
     module: &'a Module,
     source_table: &'a SourceTable,
     primitives: &'a PrimitiveRegistry,
-    variables: &'a RuntimeVariableRegistry,
+    variables: &'a VariableRegistry,
 ) -> (Option<CheckedModule<'a>>, Diagnostics) {
     StructuralChecker::new(module, source_table, primitives, variables)
         .traverse()
@@ -47,7 +47,7 @@ struct StructuralChecker<'t> {
     /// Primitive registry.
     primitives: &'t PrimitiveRegistry,
     /// Variable registry.
-    variables: &'t RuntimeVariableRegistry,
+    variables: &'t VariableRegistry,
     /// Source table used to validate SIR origins.
     sources: &'t SourceTable,
     /// Module being checked.
@@ -66,7 +66,7 @@ impl<'t> StructuralChecker<'t> {
         module: &'t Module,
         sources: &'t SourceTable,
         primitives: &'t PrimitiveRegistry,
-        variables: &'t RuntimeVariableRegistry,
+        variables: &'t VariableRegistry,
     ) -> Self {
         Self {
             module,
@@ -258,9 +258,7 @@ impl<'t> StructuralChecker<'t> {
                 Target::Variable(v) => {
                     if self.variables.get_opt(v).is_none() {
                         self.report(
-                            StructuralErrorKind::RuntimeVariable {
-                                variable: v,
-                            },
+                            StructuralErrorKind::Variable { variable: v },
                             Some(origin),
                         );
                     }
@@ -303,22 +301,18 @@ mod tests {
     use crate::{
         helper::Id,
         interner::Interner,
-        runtime::{PrimitiveRegistry, RuntimeVariableRegistry},
+        runtime,
         sir::{DatumId, Instruction},
         source::SourceTable,
     };
 
-    fn checker_inputs() -> (
-        Module,
-        SourceTable,
-        PrimitiveRegistry,
-        RuntimeVariableRegistry,
-    ) {
+    fn checker_inputs()
+    -> (Module, SourceTable, PrimitiveRegistry, VariableRegistry) {
         let module = Module::new();
         let sources = SourceTable::new();
         let mut interner = Interner::new();
-        let primitives = PrimitiveRegistry::with_builtins(&mut interner);
-        let variables = RuntimeVariableRegistry::with_builtins(&mut interner);
+        let primitives = runtime::primitives::with_builtins(&mut interner);
+        let variables = runtime::variables::with_builtins(&mut interner);
         (module, sources, primitives, variables)
     }
 

@@ -146,7 +146,7 @@ impl From<StructuralError> for Diagnostic {
             StructuralErrorKind::Primitive { primitive } => {
                 format!("SIR references missing primitive {primitive:?}")
             }
-            StructuralErrorKind::RuntimeVariable { variable } => {
+            StructuralErrorKind::Variable { variable } => {
                 format!("SIR references missing runtime variable {variable:?}")
             }
             StructuralErrorKind::OriginCount {
@@ -213,7 +213,7 @@ mod tests {
     use super::*;
     use crate::{
         helper::Id,
-        runtime::{PrimitiveId, RuntimeVariableId},
+        runtime::{PrimitiveId, VariableId},
         sir::{BlockId, BodyId, CaptureId, DatumId, LocalId},
         source::{SourceTable, Span, SyntaxOrigin},
     };
@@ -393,8 +393,8 @@ mod tests {
             StructuralErrorKind::Primitive {
                 primitive: PrimitiveId::from_index(8),
             },
-            StructuralErrorKind::RuntimeVariable {
-                variable: RuntimeVariableId::from_index(9),
+            StructuralErrorKind::Variable {
+                variable: VariableId::from_index(9),
             },
         ];
         for kind in kinds {

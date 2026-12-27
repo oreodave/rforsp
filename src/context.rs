@@ -1,10 +1,6 @@
 //! Compilation context.
 
-use crate::{
-    interner::Interner,
-    runtime::{PrimitiveRegistry, RuntimeVariableRegistry},
-    source::SourceTable,
-};
+use crate::{interner::Interner, runtime, source::SourceTable};
 
 /// Compilation Context.
 ///
@@ -16,10 +12,10 @@ pub struct Compilation {
     pub table: SourceTable,
     /// [`Interner`] for the current context.
     pub interner: Interner,
-    /// [`PrimitiveRegistry`] for the current context.
-    pub primitives: PrimitiveRegistry,
-    /// [`RuntimeVariableRegistry`] for the current context.
-    pub variables: RuntimeVariableRegistry,
+    /// [`runtime::PrimitiveRegistry`] for the current context.
+    pub primitives: runtime::PrimitiveRegistry,
+    /// [`runtime::VariableRegistry`] for the current context.
+    pub variables: runtime::VariableRegistry,
 }
 
 impl Compilation {
@@ -27,8 +23,8 @@ impl Compilation {
     #[must_use]
     pub fn new() -> Self {
         let mut interner = Interner::new();
-        let primitives = PrimitiveRegistry::with_builtins(&mut interner);
-        let variables = RuntimeVariableRegistry::with_builtins(&mut interner);
+        let primitives = runtime::primitives::with_builtins(&mut interner);
+        let variables = runtime::variables::with_builtins(&mut interner);
 
         Self {
             table: SourceTable::new(),

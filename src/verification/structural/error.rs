@@ -1,7 +1,7 @@
 //! Errors generated during structural checking.
 
 use crate::{
-    runtime::{PrimitiveId, RuntimeVariableId},
+    runtime::{PrimitiveId, VariableId},
     sir::{BlockId, BodyId, CaptureId, DatumId, LocalId},
     source::SyntaxId,
 };
@@ -73,9 +73,9 @@ pub enum StructuralErrorKind {
         primitive: PrimitiveId,
     },
     /// An instruction references a missing runtime variable.
-    RuntimeVariable {
+    Variable {
         /// Referenced variable.
-        variable: RuntimeVariableId,
+        variable: VariableId,
     },
     /// A block has a different number of instructions and origins.
     OriginCount {

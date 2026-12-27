@@ -81,16 +81,7 @@ impl Row {
         Self::closed(Vec::new())
     }
 
-    /// Construct a row composed of a single [`ValueType`] in it suffix.
-    #[must_use]
-    pub fn singular(t: ValueType) -> Self {
-        Self {
-            prefix: None,
-            suffix: vec![t],
-        }
-    }
-
-    /// A stack with no unknown prefix.
+    /// A row with no `prefix` and some `suffix`.
     #[must_use]
     pub const fn closed(suffix: Vec<ValueType>) -> Self {
         Self {
@@ -99,13 +90,25 @@ impl Row {
         }
     }
 
-    /// A stack with an unknown prefix.
+    /// A row with some unknown `prefix` [`RowVar`] and defined `suffix`.
     #[must_use]
     pub const fn open(prefix: RowVar, suffix: Vec<ValueType>) -> Self {
         Self {
             prefix: Some(prefix),
             suffix,
         }
+    }
+
+    /// An open row with a [`RowVar`] prefix and an empty suffix.
+    #[must_use]
+    pub const fn singular_prefix(prefix: RowVar) -> Self {
+        Self::open(prefix, vec![])
+    }
+
+    /// A closed row with a single [`ValueType`] in it suffix.
+    #[must_use]
+    pub fn singular_suffix(t: ValueType) -> Self {
+        Self::closed(vec![t])
     }
 }
 

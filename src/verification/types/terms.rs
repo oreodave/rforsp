@@ -84,6 +84,12 @@ impl Row {
     pub fn singular_suffix(t: ValueType) -> Self {
         Self::closed(vec![t])
     }
+
+    /// Pop a [`ValueType`] from the suffix of a [`Row`].
+    #[must_use]
+    pub fn pop(&mut self) -> Option<ValueType> {
+        self.suffix.pop()
+    }
 }
 
 impl Default for Row {

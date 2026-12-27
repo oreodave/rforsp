@@ -11,6 +11,9 @@
 
 /// Structural verifier.
 pub(crate) mod structural {
+    mod checker;
+    pub use checker::{CheckedModule, ObservedBlocks, check};
+
     pub mod error;
 }
 

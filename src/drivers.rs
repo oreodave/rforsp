@@ -12,6 +12,7 @@ use crate::{
     parser::{HirForm, parse},
     sir::Module,
     source::SourceId,
+    verification::structural::{CheckedModule, check},
 };
 
 /// Types of source inputs for compilation.
@@ -49,6 +50,8 @@ pub fn compile(
 
     let module = lower_forms(&body, diagnostics, ctx)?;
     let _ = log_sir(&body, &module, log, ctx, log_out);
+
+    let checked_module = structural_check(&module, diagnostics, ctx);
 
     Ok(())
 }
@@ -242,6 +245,27 @@ fn lower_forms(
 
     gate(diagnostics, local, module, Phase::Lowering)?
         .ok_or_else(|| Aborted::new(Phase::Lowering))
+}
+
+/// Structurally verify an SIR [`Module`], returning a [`CheckedModule`] if
+/// successful.
+fn structural_check<'a>(
+    module: &'a Module,
+    diagnostics: &mut Diagnostics,
+    ctx: &'a Compilation,
+) -> Result<CheckedModule<'a>, Aborted> {
+    let (module, mut local) =
+        check(module, &ctx.table, &ctx.primitives, &ctx.variables);
+    if module.is_none() && !local.has_errors() {
+        local.push(ice(
+            Class::ICEDroppedOutput,
+            Site::None,
+            "structural checking with-held CheckedModule but has no errors",
+        ));
+    }
+
+    gate(diagnostics, local, module, Phase::Structural)?
+        .ok_or_else(|| Aborted::new(Phase::Structural))
 }
 
 #[cfg(test)]

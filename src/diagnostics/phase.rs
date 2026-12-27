@@ -13,6 +13,8 @@ pub enum Phase {
     Parse,
     /// Lowering phase.
     Lowering,
+    /// Structural checking phase.
+    Structural,
 }
 
 /// Error value for an Aborted [`Phase`].
@@ -32,6 +34,7 @@ impl Phase {
             Self::Lex => "lex",
             Self::Parse => "parse",
             Self::Lowering => "lowering",
+            Self::Structural => "structural",
         }
     }
 }

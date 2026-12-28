@@ -20,6 +20,18 @@ pub(crate) mod structural {
 /// Type verifier.
 pub(crate) mod types {
     mod solver;
-    mod terms;
-    pub use terms::{Constraint, Effect, Row, RowVar, TypeVar, ValueType};
+
+    mod term;
+    pub use term::{RowVar, Term, TypeVar};
+
+    mod row;
+    pub use row::Row;
+
+    mod constraint;
+    pub use constraint::Constraint;
+
+    mod effects;
+    pub use effects::{
+        ConstrainedEffect, Effect, InferenceVariable, QuantifiedEffect,
+    };
 }

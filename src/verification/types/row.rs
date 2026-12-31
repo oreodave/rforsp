@@ -3,7 +3,7 @@
 use crate::verification::types::{RowVar, Term};
 
 /// Representation of a stack argument ordered from bottom to top.
-#[derive(Debug, PartialEq, Eq, Clone)]
+#[derive(Default, Debug, PartialEq, Eq, Clone)]
 pub struct Row {
     /// Possible stack prefix; None represents an exact valued row.
     pub prefix: Option<RowVar>,
@@ -39,7 +39,7 @@ impl Row {
     /// An open row with a [`RowVar`] prefix and an empty suffix.
     #[must_use]
     pub const fn singular_prefix(prefix: RowVar) -> Self {
-        Self::open(prefix, vec![])
+        Self::open(prefix, Vec::new())
     }
 
     /// A closed row with a single [`Term`] in its suffix.
@@ -57,11 +57,5 @@ impl Row {
     #[must_use]
     pub fn pop(&mut self) -> Option<Term> {
         self.suffix.pop()
-    }
-}
-
-impl Default for Row {
-    fn default() -> Self {
-        Self::empty()
     }
 }

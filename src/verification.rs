@@ -31,7 +31,5 @@ pub(crate) mod types {
     pub use constraint::Constraint;
 
     mod effects;
-    pub use effects::{
-        ConstrainedEffect, Effect, InferenceVariable, QuantifiedEffect,
-    };
+    pub use effects::{Effect, InferenceVariable, QuantifiedEffect};
 }

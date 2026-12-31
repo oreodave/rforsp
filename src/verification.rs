@@ -19,7 +19,6 @@ pub(crate) mod structural {
 
 /// Type verifier.
 pub(crate) mod types {
-    mod solver;
 
     mod term;
     pub use term::{Term, TypeVar};

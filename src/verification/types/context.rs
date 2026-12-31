@@ -16,13 +16,13 @@ define_id!(pub SchemeId);
 #[derive(Default)]
 pub struct Context {
     /// [`Bindings`].
-    bindings: Bindings,
+    pub bindings: Bindings,
     /// [`Table`] associating [`EffectId`] with [`Effect`].
-    effect: Table<EffectId, Effect>,
+    pub effects: Table<EffectId, Effect>,
     /// [`Table`] associating [`SchemeId`] with [`EffectScheme`].
-    qeffect: Table<SchemeId, EffectScheme>,
+    pub qeffects: Table<SchemeId, EffectScheme>,
     /// Sequence of [`Constraint`]s.
-    constraints: Vec<Constraint>,
+    pub constraints: Vec<Constraint>,
 }
 
 /// Table managing unknown [`TypeVar`]s and [`RowVar`]s, associating them to

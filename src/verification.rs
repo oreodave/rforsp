@@ -22,10 +22,10 @@ pub(crate) mod types {
     mod solver;
 
     mod term;
-    pub use term::{RowVar, Term, TypeVar};
+    pub use term::{Term, TypeVar};
 
     mod row;
-    pub use row::Row;
+    pub use row::{Row, RowVar};
 
     mod constraint;
     pub use constraint::Constraint;

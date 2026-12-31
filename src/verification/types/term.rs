@@ -9,7 +9,6 @@ use crate::{
 };
 
 define_id!(pub TypeVar);
-define_id!(pub RowVar);
 
 /// Terms (in the type theory sense) within rFST.
 #[derive(Debug, PartialEq, Eq, Clone)]

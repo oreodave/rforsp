@@ -1,6 +1,8 @@
 //! Rows are representations of the stack within rFST.
 
-use crate::verification::types::{RowVar, Term};
+use crate::{define_id, verification::types::Term};
+
+define_id!(pub RowVar);
 
 /// Representation of a stack argument ordered from bottom to top.
 #[derive(Default, Debug, PartialEq, Eq, Clone)]

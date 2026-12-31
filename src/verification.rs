@@ -33,4 +33,6 @@ pub(crate) mod types {
 
     mod effects;
     pub use effects::{Effect, EffectScheme, InferenceVariable};
+
+    mod solver;
 }

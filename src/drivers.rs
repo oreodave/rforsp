@@ -239,7 +239,7 @@ fn lower_forms(
         local.push(ice(
             Class::ICEDroppedOutput,
             Site::None,
-            "lowering with-held Module but has no errors",
+            "lowering withheld Module but has no errors",
         ));
     }
 
@@ -260,7 +260,7 @@ fn structural_check<'a>(
         local.push(ice(
             Class::ICEDroppedOutput,
             Site::None,
-            "structural checking with-held CheckedModule but has no errors",
+            "structural checking withheld CheckedModule but has no errors",
         ));
     }
 

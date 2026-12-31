@@ -4,7 +4,7 @@
 //! [`Effect`]s may be generalised along some [`InferenceVariable`]s, which are
 //! [`EffectScheme`]s.
 
-use crate::verification::types::{Constraint, Row, RowVar, Term, TypeVar};
+use crate::verification::types::{Constraint, Row, RowVar, TypeVar};
 
 /// The effect of executing something (a closure, primitive, block, etc),
 /// determined by how it transforms some input [`Row`] to an output [`Row`].

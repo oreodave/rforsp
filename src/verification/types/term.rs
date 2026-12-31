@@ -5,7 +5,7 @@
 
 use crate::{
     define_id,
-    verification::types::{Effect, EffectId, EffectScheme, SchemeId},
+    verification::types::{EffectId, SchemeId},
 };
 
 define_id!(pub TypeVar);
@@ -23,13 +23,13 @@ pub enum Term {
     Vector,
     /// Type that is to-be-resolved.
     Var(TypeVar),
-    /// A closure with some [`Effect`].
+    /// A closure with some [`EffectId`].
     Closure(EffectId),
-    /// A recursive closure with some [`Effect`].
+    /// A recursive closure with some [`EffectId`].
     RecursiveClosure(EffectId),
     /// A sum type between multiple [`Term`]s.
     Alternative(Vec<Self>),
-    /// [`SchemeId`] attached to some [`EffectScheme`].
+    /// [`SchemeId`] attached to some [`SchemeId`].
     QuantifiedEffect(SchemeId),
 }
 

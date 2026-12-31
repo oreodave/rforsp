@@ -4,7 +4,6 @@ use crate::{
     define_id,
     helper::Table,
     interner::{Interner, SymId},
-    u32_index,
 };
 
 define_id!(pub PrimitiveId);

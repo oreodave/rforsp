@@ -3,7 +3,7 @@
 
 use crate::{
     define_id,
-    helper::{IdCounter, Table},
+    helper::Table,
     verification::types::{
         Constraint, Effect, EffectScheme, Row, RowVar, Term, TypeVar,
     },

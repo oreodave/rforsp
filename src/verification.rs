@@ -19,6 +19,8 @@ pub(crate) mod structural {
 
 /// Type verifier.
 pub(crate) mod types {
+    mod context;
+    pub use context::{Context, EffectId, SchemeId};
 
     mod term;
     pub use term::{Term, TypeVar};
@@ -30,5 +32,5 @@ pub(crate) mod types {
     pub use constraint::Constraint;
 
     mod effects;
-    pub use effects::{Effect, InferenceVariable, QuantifiedEffect};
+    pub use effects::{Effect, EffectScheme, InferenceVariable};
 }

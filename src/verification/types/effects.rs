@@ -1,8 +1,8 @@
-//! Types of [`Effect`], which can be considered as the type of pure functions
-//! between ρ → σ where ρ,σ are [`Row`]s.
+//! [`Effect`]s, which can be considered as the type of pure functions between
+//! ρ → σ where ρ,σ are [`Row`]s.
 //!
-//! Some [`Effect`]s may have additional [`Constraint`]s and quantifications on
-//! variables ([`QuantifiedEffect`]).
+//! [`Effect`]s may be generalised along some [`InferenceVariable`]s, which are
+//! [`EffectScheme`]s.
 
 use crate::verification::types::{Constraint, Row, RowVar, Term, TypeVar};
 
@@ -28,7 +28,7 @@ pub enum InferenceVariable {
 /// An [`Effect`] quantified by [`InferenceVariable`]s with additional
 /// [`Constraint`]s.
 #[derive(Debug, PartialEq, Eq, Clone)]
-pub struct QuantifiedEffect {
+pub struct EffectScheme {
     /// Quantified variables i.e. ∀ v₁...vₙ.
     pub variables: Vec<InferenceVariable>,
     /// [`Effect`].

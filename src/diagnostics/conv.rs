@@ -8,6 +8,7 @@
 
 use std::fmt;
 use std::fmt::Write as _;
+use std::panic::Location;
 
 use crate::{
     diagnostics::{Aborted, Class, Diagnostic, Phase, Site},
@@ -15,6 +16,7 @@ use crate::{
     lowering::{LoweringError, LoweringErrorKind},
     parser::{ParseError, ParseErrorKind},
     source::{SourceError, SourceTableError},
+    verification::structural::error::{StructuralError, StructuralErrorKind},
 };
 
 impl From<SourceError> for Diagnostic {
@@ -45,64 +47,126 @@ impl From<SourceTableError> for Diagnostic {
 impl From<LexError> for Diagnostic {
     fn from(e: LexError) -> Self {
         let site = Site::Raw(e.origin);
-        let message = match e.kind {
-            LexErrorKind::UnknownCharacter => "Unrecognised character",
-            LexErrorKind::BindInvalid => {
-                "Expected Symbol immediately after Bind ($)"
+        let (class, message) = match e.kind {
+            LexErrorKind::UnknownCharacter => {
+                (Class::LexUnknownCharacter, "Unrecognised character")
             }
-            LexErrorKind::LoadInvalid => {
-                "Expected Symbol immediately after Load (^)"
-            }
+            LexErrorKind::BindInvalid => (
+                Class::LexBindInvalid,
+                "Expected Symbol immediately after Bind ($)",
+            ),
+            LexErrorKind::LoadInvalid => (
+                Class::LexLoadInvalid,
+                "Expected Symbol immediately after Load (^)",
+            ),
         };
 
-        Self::new(e.kind.into(), site, message)
+        Self::new(class, site, message)
     }
 }
 
 impl From<ParseError> for Diagnostic {
     fn from(e: ParseError) -> Self {
         let site = Site::Raw(e.origin);
-        let message = match e.kind {
-            ParseErrorKind::IntOverflow => {
-                "Integer literal does not fit in a 64 bit signed integer"
-            }
-            ParseErrorKind::NestedQuote => {
-                "Expected a form after Quote ('), found another Quote"
-            }
-            ParseErrorKind::QuoteWithoutForm => {
-                "Expected a form after Quote (')"
-            }
-            ParseErrorKind::BindingInDatum => {
-                "Expected a datum, found a Bind ($) or Load (^)"
-            }
-            ParseErrorKind::UnterminatedVector => {
-                "Vector opened with [ was never closed"
-            }
-            ParseErrorKind::UnterminatedList => {
-                "List opened with ( was never closed"
-            }
-            ParseErrorKind::MismatchedCloser => {
-                "Closer does not match the innermost open Vector or List"
-            }
-            ParseErrorKind::UnexpectedCloser => {
-                "Closer with no matching opener"
-            }
+        let (class, message) = match e.kind {
+            ParseErrorKind::IntOverflow => (
+                Class::ParseIntOverflow,
+                "Integer literal does not fit in a 64 bit signed integer",
+            ),
+            ParseErrorKind::NestedQuote => (
+                Class::ParseNestedQuote,
+                "Expected a form after Quote ('), found another Quote",
+            ),
+            ParseErrorKind::QuoteWithoutForm => (
+                Class::ParseQuoteWithoutForm,
+                "Expected a form after Quote (')",
+            ),
+            ParseErrorKind::BindingInDatum => (
+                Class::ParseBindingInDatum,
+                "Expected a datum, found a Bind ($) or Load (^)",
+            ),
+            ParseErrorKind::UnterminatedVector => (
+                Class::ParseUnterminatedVector,
+                "Vector opened with [ was never closed",
+            ),
+            ParseErrorKind::UnterminatedList => (
+                Class::ParseUnterminatedList,
+                "List opened with ( was never closed",
+            ),
+            ParseErrorKind::MismatchedCloser => (
+                Class::ParseMismatchedCloser,
+                "Closer does not match the innermost open Vector or List",
+            ),
+            ParseErrorKind::UnexpectedCloser => (
+                Class::ParseUnexpectedCloser,
+                "Closer with no matching opener",
+            ),
         };
 
-        Self::new(e.kind.into(), site, message)
+        Self::new(class, site, message)
     }
 }
 
 impl From<LoweringError> for Diagnostic {
     fn from(e: LoweringError) -> Self {
-        let message = match e.kind {
-            LoweringErrorKind::UnresolvedSymbol => "Unresolved symbol",
-            LoweringErrorKind::RecursionDataOperand => {
-                "Data operand for `rec` operator"
+        let (class, message) = match e.kind {
+            LoweringErrorKind::UnresolvedSymbol => {
+                (Class::LoweringUnresolvedSymbol, "Unresolved symbol")
             }
+            LoweringErrorKind::RecursionDataOperand => (
+                Class::LoweringRecursionDataOperand,
+                "Data operand for `rec` operator",
+            ),
         };
 
-        Self::new(e.kind.into(), Site::Syntax(e.origin), message)
+        Self::new(class, Site::Syntax(e.origin), message)
+    }
+}
+
+impl From<StructuralError> for Diagnostic {
+    fn from(e: StructuralError) -> Self {
+        let message = match e.kind {
+            StructuralErrorKind::Body { body } => {
+                format!("SIR references missing body {body:?}")
+            }
+            StructuralErrorKind::Block { body, block } => {
+                format!("SIR body {body:?} references missing block {block:?}")
+            }
+            StructuralErrorKind::Datum { datum } => {
+                format!("SIR references missing datum {datum:?}")
+            }
+            StructuralErrorKind::Local { body, local } => {
+                format!("SIR body {body:?} references missing local {local:?}")
+            }
+            StructuralErrorKind::Capture { body, capture } => {
+                format!(
+                    "SIR body {body:?} references missing capture {capture:?}"
+                )
+            }
+            StructuralErrorKind::Primitive { primitive } => {
+                format!("SIR references missing primitive {primitive:?}")
+            }
+            StructuralErrorKind::Variable { variable } => {
+                format!("SIR references missing runtime variable {variable:?}")
+            }
+            StructuralErrorKind::OriginCount {
+                body,
+                block,
+                instructions,
+                origins,
+            } => format!(
+                "SIR body {body:?} block {block:?} has {instructions} instructions but {origins} origins"
+            ),
+            StructuralErrorKind::InvalidOrigin {
+                origin,
+                body,
+                block,
+            } => format!(
+                "SIR body {body:?} block {block:?} references invalid syntax origin {origin:?}"
+            ),
+        };
+        let site = e.origin.map_or(Site::None, Site::Syntax);
+        ice_at(Class::ICEStructural, site, message, e.detected_at)
     }
 }
 
@@ -125,14 +189,21 @@ impl fmt::Display for Aborted {
 #[must_use]
 #[track_caller]
 pub fn ice(class: Class, site: Site, message: impl Into<String>) -> Diagnostic {
+    ice_at(class, site, message.into(), Location::caller())
+}
+
+/// Format a compiler bug with its recorded detection location.
+fn ice_at(
+    class: Class,
+    site: Site,
+    mut message: String,
+    location: &Location<'_>,
+) -> Diagnostic {
     assert_eq!(
         class.phase(),
         Phase::ICE,
         "only a compiler bug carries a detection site"
     );
-
-    let mut message: String = message.into();
-    let location = std::panic::Location::caller();
     let _ = write!(message, ", detected at {location}");
     Diagnostic::new(class, site, message)
 }
@@ -140,7 +211,12 @@ pub fn ice(class: Class, site: Site, message: impl Into<String>) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::{SourceTable, Span, SyntaxOrigin};
+    use crate::{
+        helper::Id,
+        runtime::{PrimitiveId, VariableId},
+        sir::{BlockId, BodyId, CaptureId, DatumId, LocalId},
+        source::{SourceTable, Span, SyntaxOrigin},
+    };
 
     fn sample_source_error() -> SourceError {
         SourceError::TooLarge {
@@ -194,12 +270,14 @@ mod tests {
             span: Span::new(0, 3),
         };
 
-        for kind in [
-            LexErrorKind::UnknownCharacter,
-            LexErrorKind::BindInvalid,
-            LexErrorKind::LoadInvalid,
+        for (kind, class) in [
+            (LexErrorKind::UnknownCharacter, Class::LexUnknownCharacter),
+            (LexErrorKind::BindInvalid, Class::LexBindInvalid),
+            (LexErrorKind::LoadInvalid, Class::LexLoadInvalid),
         ] {
             let diag = Diagnostic::from(LexError { origin, kind });
+            assert_eq!(diag.class, class, "{kind:?}");
+            assert_eq!(diag.class.phase(), Phase::Lex, "{kind:?}");
             assert_eq!(
                 diag.site,
                 Site::Raw(origin),
@@ -220,17 +298,34 @@ mod tests {
             span: Span::new(0, 2),
         };
 
-        for kind in [
-            ParseErrorKind::IntOverflow,
-            ParseErrorKind::NestedQuote,
-            ParseErrorKind::QuoteWithoutForm,
-            ParseErrorKind::BindingInDatum,
-            ParseErrorKind::UnterminatedVector,
-            ParseErrorKind::UnterminatedList,
-            ParseErrorKind::MismatchedCloser,
-            ParseErrorKind::UnexpectedCloser,
+        for (kind, class) in [
+            (ParseErrorKind::IntOverflow, Class::ParseIntOverflow),
+            (ParseErrorKind::NestedQuote, Class::ParseNestedQuote),
+            (
+                ParseErrorKind::QuoteWithoutForm,
+                Class::ParseQuoteWithoutForm,
+            ),
+            (ParseErrorKind::BindingInDatum, Class::ParseBindingInDatum),
+            (
+                ParseErrorKind::UnterminatedVector,
+                Class::ParseUnterminatedVector,
+            ),
+            (
+                ParseErrorKind::UnterminatedList,
+                Class::ParseUnterminatedList,
+            ),
+            (
+                ParseErrorKind::MismatchedCloser,
+                Class::ParseMismatchedCloser,
+            ),
+            (
+                ParseErrorKind::UnexpectedCloser,
+                Class::ParseUnexpectedCloser,
+            ),
         ] {
             let diag = Diagnostic::from(ParseError { origin, kind });
+            assert_eq!(diag.class, class, "{kind:?}");
+            assert_eq!(diag.class.phase(), Phase::Parse, "{kind:?}");
             assert_eq!(
                 diag.site,
                 Site::Raw(origin),
@@ -249,14 +344,109 @@ mod tests {
             .add_source_raw("t", "x".into())
             .expect("within bound");
         let origin = sources.add_origin(source, crate::source::Span::new(0, 1));
-        let diag = Diagnostic::from(LoweringError {
-            origin,
-            kind: LoweringErrorKind::UnresolvedSymbol,
-        });
-        assert_eq!(diag.class, Class::LoweringUnresolvedSymbol);
-        assert_eq!(diag.class.phase(), Phase::Lowering);
-        assert_eq!(diag.site, Site::Syntax(origin));
-        assert_eq!(diag.message, "Unresolved symbol");
+        for (kind, class, message) in [
+            (
+                LoweringErrorKind::UnresolvedSymbol,
+                Class::LoweringUnresolvedSymbol,
+                "Unresolved symbol",
+            ),
+            (
+                LoweringErrorKind::RecursionDataOperand,
+                Class::LoweringRecursionDataOperand,
+                "Data operand for `rec` operator",
+            ),
+        ] {
+            let diag = Diagnostic::from(LoweringError { origin, kind });
+            assert_eq!(diag.class, class, "{kind:?}");
+            assert_eq!(diag.class.phase(), Phase::Lowering, "{kind:?}");
+            assert_eq!(diag.site, Site::Syntax(origin));
+            assert_eq!(diag.message, message);
+        }
+    }
+
+    #[test]
+    fn malformed_references_convert_to_structural_ice() {
+        let mut sources = SourceTable::new();
+        let source = sources
+            .add_source_raw("t", "x".into())
+            .expect("valid source");
+        let origin = sources.add_origin(source, Span::new(0, 1));
+        let kinds = [
+            StructuralErrorKind::Body {
+                body: BodyId::from_index(4),
+            },
+            StructuralErrorKind::Block {
+                body: BodyId::from_index(2),
+                block: BlockId::from_index(3),
+            },
+            StructuralErrorKind::Datum {
+                datum: DatumId::from_index(5),
+            },
+            StructuralErrorKind::Local {
+                body: BodyId::from_index(2),
+                local: LocalId::from_index(6),
+            },
+            StructuralErrorKind::Capture {
+                body: BodyId::from_index(2),
+                capture: CaptureId::from_index(7),
+            },
+            StructuralErrorKind::Primitive {
+                primitive: PrimitiveId::from_index(8),
+            },
+            StructuralErrorKind::Variable {
+                variable: VariableId::from_index(9),
+            },
+        ];
+        for kind in kinds {
+            let diagnostic =
+                Diagnostic::from(StructuralError::new(kind, Some(origin)));
+            assert_eq!(diagnostic.class, Class::ICEStructural);
+            assert_eq!(diagnostic.site, Site::Syntax(origin));
+        }
+    }
+
+    #[test]
+    fn invalid_origin_error_has_no_source_site() {
+        let kind = StructuralErrorKind::InvalidOrigin {
+            origin: crate::source::SyntaxId::from_index(99),
+            body: BodyId::from_index(2),
+            block: BlockId::from_index(3),
+        };
+        let diagnostic = Diagnostic::from(StructuralError::new(kind, None));
+        assert_eq!(diagnostic.site, Site::None);
+        assert!(diagnostic.message.contains("invalid syntax origin"));
+    }
+
+    #[test]
+    fn structural_conversion_reports_origin_count_with_block_context() {
+        let kind = StructuralErrorKind::OriginCount {
+            body: BodyId::from_index(2),
+            block: BlockId::from_index(3),
+            instructions: 4,
+            origins: 2,
+        };
+        let diagnostic = Diagnostic::from(StructuralError::new(kind, None));
+        assert_eq!(diagnostic.site, Site::None);
+        assert!(diagnostic.message.contains("BodyId(2)"));
+        assert!(diagnostic.message.contains("BlockId(3)"));
+        assert!(diagnostic.message.contains("4 instructions but 2 origins"));
+    }
+
+    #[test]
+    fn structural_conversion_preserves_detection_site() {
+        let kind = StructuralErrorKind::Body {
+            body: BodyId::from_index(4),
+        };
+        let expected_line = line!() + 1;
+        let error = StructuralError::new(kind, None);
+        let diagnostic = Diagnostic::from(error);
+        assert!(
+            diagnostic
+                .message
+                .contains(&format!("{}:{expected_line}:", file!())),
+            "conversion should report where the error was constructed; got {:?}",
+            diagnostic.message
+        );
     }
 
     #[test]

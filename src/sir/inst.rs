@@ -2,8 +2,8 @@
 //! representing executable code.
 
 use crate::{
-    lowering::sir::{BodyId, CaptureId, DatumId, LocalId},
-    runtime::{PrimitiveId, RuntimeVariableId},
+    runtime::{PrimitiveId, VariableId},
+    sir::{BodyId, CaptureId, DatumId, LocalId},
 };
 
 /// Instructions within SIR.
@@ -31,7 +31,7 @@ pub enum Target {
     /// Registered primitive.
     Primitive(PrimitiveId),
     /// Registered runtime variable.
-    Variable(RuntimeVariableId),
+    Variable(VariableId),
 }
 
 /// Calling mode attached to a constructed closure.

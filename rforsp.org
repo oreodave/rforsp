@@ -78,7 +78,7 @@ Generates HIR from the output of Tokeniser.
 - [[file:docs/speculative-ir-2026-08.org::*Phase 2: parsing][Phase 2: parsing]]
 - [[file:docs/speculative-ir-2026-08.org::- Phase 2 (parsing):]].
 
-* IN-PROGRESS Resolution
+* COMPLETE Resolution
 After we have generated HIR, the resolver walks the HIR to generate a
 resolution side table.  This table has annotations regarding bindings,
 closure construction and lifting, and branch recognition.
@@ -87,19 +87,28 @@ closure construction and lifting, and branch recognition.
 resolution]]
 
 See [[file:src/resolution]].
-* PROJ SIR generation
+* COMPLETE SIR generation
 The HIR + Resolution table is then lowered to SIR, which is the
 executable format for this first attempt compiler.
 
 [[file:docs/speculative-ir-2026-08.org::*Phase 4: lowering][Phase 4:
 lowering]]
-* PROJ Verification
+* IN-PROGRESS Verification
 The SIR modules we've generated need to be verified before we can
 evaluate.  Big stuff will happen here in later phases, but for now
 it's relatively small in scope.
 
 [[file:docs/speculative-ir-2026-08.org::*Phase 5: verification][Phase 5:
 verification]]
+** DONE Prototype
+Common Lisp prototype, super slop, to work through the type theory ideas in a
+theoretical sense.  Horrifyingly bad code, but the essential ideas can be
+refined within the compiler impl.
+
+Stored [[file:prototype/][here]] it should provide at least the starting ground
+for a new impl in Rust.
+** TODO Follow docket
+[[file:docs/verification.org]]
 * PROJ Evaluation
 Now that  we finally have SIR, we need to execute it.  Due to the
 resolution pass, the runtime model won't need to emulate a linked list

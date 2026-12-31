@@ -1,11 +1,9 @@
 //! rForsp language execution model.
 
-mod variables;
-pub use variables::{
-    RuntimeVariable, RuntimeVariableId, RuntimeVariableRegistry,
-};
+pub mod variables;
+pub use variables::{Variable, VariableId, VariableRegistry};
 
-mod primitives;
+pub mod primitives;
 pub use primitives::{Primitive, PrimitiveId, PrimitiveRegistry};
 
 // Top level assertion ensuring the default runtime variable names and primitive
